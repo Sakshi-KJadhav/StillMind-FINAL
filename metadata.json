@@ -1,0 +1,6 @@
+{
+  "name": "StillMind — AI Voice Companion",
+  "description": "A warm, empathetic real-time Hinglish AI voice companion with long-term memory, post-call mood reflections, and crisis safety support.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
