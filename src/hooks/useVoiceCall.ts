@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { detectCrisisKeywords } from '../shared/crisis';
 import type { PreScreeningProfile } from '../shared/preScreening';
+import type { ConversationMessage } from '../shared/conversation';
 import type { TranscriptEntry } from '../db/schema';
 
 export type CallState =
@@ -78,7 +79,10 @@ function base64ToFloat32Pcm(base64: string): Float32Array {
   return float32;
 }
 
-export function useVoiceCall(getIdToken: () => Promise<string | null>) {
+export function useVoiceCall(
+  getIdToken: () => Promise<string | null>,
+  onTranscriptSync?: (entries: TranscriptEntry[], callId: string) => void
+) {
   const [callState, setCallState] = useState<CallState>('idle');
   const [isMuted, setIsMuted] = useState(false);
   const [durationSeconds, setDurationSeconds] = useState(0);
@@ -116,6 +120,12 @@ export function useVoiceCall(getIdToken: () => Promise<string | null>) {
   const timerIntervalRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const crisisFlaggedRef = useRef(false);
+  const callIdRef = useRef<string>('');
+  const onTranscriptSyncRef = useRef(onTranscriptSync);
+
+  useEffect(() => {
+    onTranscriptSyncRef.current = onTranscriptSync;
+  }, [onTranscriptSync]);
 
   const updateCallState = useCallback((next: CallState) => {
     if (callStateRef.current === next) return;
@@ -161,6 +171,12 @@ export function useVoiceCall(getIdToken: () => Promise<string | null>) {
           text: cleaned,
           timestamp: new Date().toISOString(),
         });
+      }
+      if (callIdRef.current) {
+        onTranscriptSyncRef.current?.(
+          list.map((item) => ({ ...item })),
+          callIdRef.current
+        );
       }
     },
     []
@@ -309,20 +325,25 @@ export function useVoiceCall(getIdToken: () => Promise<string | null>) {
     [cleanupResources, updateCallState]
   );
 
-  const startCall = useCallback(async (preScreening?: PreScreeningProfile | null) => {
-    if (callStateRef.current !== 'idle') return;
+  const startCall = useCallback(
+    async (
+      preScreening?: PreScreeningProfile | null,
+      recentThread?: ConversationMessage[]
+    ) => {
+      if (callStateRef.current !== 'idle') return;
 
-    setErrorMessage(null);
-    setLiveCaption('');
-    setCrisisInfo({ triggered: false });
-    crisisFlaggedRef.current = false;
-    isReadyRef.current = false;
-    transcriptRef.current = [];
-    rollingTranscriptRef.current = '';
-    setDurationSeconds(0);
-    setIsMuted(false);
-    isMutedRef.current = false;
-    updateCallState('connecting');
+      callIdRef.current = `${Date.now()}`;
+      setErrorMessage(null);
+      setLiveCaption('');
+      setCrisisInfo({ triggered: false });
+      crisisFlaggedRef.current = false;
+      isReadyRef.current = false;
+      transcriptRef.current = [];
+      rollingTranscriptRef.current = '';
+      setDurationSeconds(0);
+      setIsMuted(false);
+      isMutedRef.current = false;
+      updateCallState('connecting');
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -365,6 +386,7 @@ export function useVoiceCall(getIdToken: () => Promise<string | null>) {
             type: 'start',
             idToken: idToken ?? '',
             preScreening: preScreening ?? null,
+            recentThread: (recentThread ?? []).slice(-24),
           })
         );
       };

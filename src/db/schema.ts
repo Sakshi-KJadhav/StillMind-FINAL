@@ -41,8 +41,20 @@ export const therapySessions = pgTable('therapy_sessions', {
   embedding: vector('embedding', { dimensions: 768 }),
 });
 
+export const conversationMessages = pgTable('conversation_messages', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  role: text('role').notNull(),
+  text: text('text').notNull(),
+  channel: text('channel').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(therapySessions),
+  messages: many(conversationMessages),
 }));
 
 export const therapySessionsRelations = relations(therapySessions, ({ one }) => ({
@@ -51,3 +63,13 @@ export const therapySessionsRelations = relations(therapySessions, ({ one }) => 
     references: [users.id],
   }),
 }));
+
+export const conversationMessagesRelations = relations(
+  conversationMessages,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [conversationMessages.userId],
+      references: [users.id],
+    }),
+  })
+);

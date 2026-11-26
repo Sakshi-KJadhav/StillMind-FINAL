@@ -1,18 +1,31 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, HeartHandshake, ShieldCheck, X } from 'lucide-react';
 import {
+  ArrowLeft,
+  HeartHandshake,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  COMPANION_NICKNAME_SUGGESTIONS,
+  GENDER_OPTIONS,
   MINDSET_QUESTIONS,
+  PSEUDONYM_SUGGESTIONS,
   REASON_OPTIONS,
   REGION_OPTIONS,
   SUPPORT_PREFERENCE_OPTIONS,
   evaluateMindset,
+  type CompanionVoice,
   type PreScreeningProfile,
   type SupportPreference,
+  type UserGender,
 } from '../shared/preScreening';
 
 interface OnboardingModalProps {
   open: boolean;
   initialProfile: PreScreeningProfile | null;
+  initialStep?: 1 | 2 | 3 | 4;
   allowClose: boolean;
   onComplete: (profile: PreScreeningProfile) => void;
   onTriggerEmergency: () => void;
@@ -24,6 +37,7 @@ type Step = 1 | 2 | 3 | 4;
 export function OnboardingModal({
   open,
   initialProfile,
+  initialStep,
   allowClose,
   onComplete,
   onTriggerEmergency,
@@ -31,25 +45,43 @@ export function OnboardingModal({
 }: OnboardingModalProps) {
   const [step, setStep] = useState<Step>(1);
   const [preferredName, setPreferredName] = useState('');
+  const [gender, setGender] = useState<UserGender | null>(null);
+  const [companionVoice, setCompanionVoice] =
+    useState<CompanionVoice>('female');
+  const [companionName, setCompanionName] = useState('');
   const [region, setRegion] = useState<string>(REGION_OPTIONS[0]);
   const [customRegion, setCustomRegion] = useState('');
   const [primaryReason, setPrimaryReason] = useState<string>(REASON_OPTIONS[0]);
   const [reasonDetails, setReasonDetails] = useState('');
-  const [mindsetScores, setMindsetScores] = useState<[number, number, number, number]>([
-    1, 1, 1, 1,
-  ]);
+  const [mindsetScores, setMindsetScores] = useState<
+    [number, number, number, number]
+  >([1, 1, 1, 1]);
   const [supportPreference, setSupportPreference] =
     useState<SupportPreference>('listen');
   const [needsUrgentSafetyHelp, setNeedsUrgentSafetyHelp] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [showTermsDetails, setShowTermsDetails] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setValidationError(null);
     setNeedsUrgentSafetyHelp(false);
+    setAcceptedTerms(Boolean(initialProfile));
+    setShowTermsDetails(false);
     if (initialProfile) {
       setPreferredName(
-        initialProfile.preferredName === 'Friend' ? '' : initialProfile.preferredName
+        initialProfile.preferredName === 'Friend'
+          ? ''
+          : initialProfile.preferredName
+      );
+      setGender(initialProfile.gender ?? 'Prefer not to say');
+      setCompanionVoice(initialProfile.companionVoice ?? 'female');
+      setCompanionName(
+        initialProfile.companionName &&
+          initialProfile.companionName !== 'StillMind'
+          ? initialProfile.companionName
+          : ''
       );
       const isPresetRegion = (REGION_OPTIONS as readonly string[]).includes(
         initialProfile.region
@@ -65,18 +97,43 @@ export function OnboardingModal({
       setReasonDetails(initialProfile.reasonDetails || '');
       setMindsetScores(initialProfile.mindsetScores || [1, 1, 1, 1]);
       setSupportPreference(initialProfile.supportPreference || 'listen');
-      setStep(allowClose ? 2 : 1);
+      setStep(initialStep ?? (allowClose ? 2 : 1));
     } else {
-      setStep(1);
+      setGender(null);
+      setCompanionVoice('female');
+      setCompanionName('');
+      setStep(initialStep ?? 1);
     }
-  }, [open, initialProfile, allowClose]);
+  }, [open, initialProfile, initialStep, allowClose]);
 
   if (!open) return null;
 
   const resolvedRegion =
-    region === 'custom' ? customRegion.trim() || 'Outside listed regions' : region;
+    region === 'custom'
+      ? customRegion.trim() || 'Outside listed regions'
+      : region;
+
+  const resolvedCompanionName = companionName.trim() || 'StillMind';
 
   const mindsetResult = evaluateMindset(mindsetScores);
+
+  const handleSuggestPseudonym = () => {
+    const others = PSEUDONYM_SUGGESTIONS.filter(
+      (s) => s.toLowerCase() !== preferredName.trim().toLowerCase()
+    );
+    const next = others[Math.floor(Math.random() * others.length)] || 'Noor';
+    setPreferredName(next);
+    if (validationError) setValidationError(null);
+  };
+
+  const handleSuggestCompanionNickname = () => {
+    const pool = COMPANION_NICKNAME_SUGGESTIONS[companionVoice];
+    const others = pool.filter(
+      (s) => s.toLowerCase() !== companionName.trim().toLowerCase()
+    );
+    const next = others[Math.floor(Math.random() * others.length)] || pool[0];
+    setCompanionName(next);
+  };
 
   const handleScoreChange = (questionIndex: number, score: number) => {
     setMindsetScores((prev) => {
@@ -88,11 +145,19 @@ export function OnboardingModal({
 
   const handleContinueFromStep2 = () => {
     if (!preferredName.trim()) {
-      setValidationError('Please enter a first name or nickname you are comfortable with.');
+      setValidationError(
+        'Please choose a pseudonym or alias so we know what to call you.'
+      );
+      return;
+    }
+    if (!gender) {
+      setValidationError('Please select your gender option.');
       return;
     }
     if (region === 'custom' && !customRegion.trim()) {
-      setValidationError('Please enter your city or region, or select one above.');
+      setValidationError(
+        'Please enter your city or region, or select one above.'
+      );
       return;
     }
     if (primaryReason === 'Something else' && !reasonDetails.trim()) {
@@ -114,6 +179,9 @@ export function OnboardingModal({
   const handleFinish = () => {
     const profile: PreScreeningProfile = {
       preferredName: preferredName.trim() || 'Friend',
+      gender: gender ?? 'Prefer not to say',
+      companionVoice,
+      companionName: resolvedCompanionName,
       region: resolvedRegion,
       primaryReason,
       reasonDetails: reasonDetails.trim(),
@@ -130,7 +198,7 @@ export function OnboardingModal({
     step === 1
       ? 'Step 1 of 3 · Introduction & Boundaries'
       : step === 2
-        ? 'Step 2 of 3 · About You'
+        ? 'Step 2 of 3 · Identity & Voice Preferences'
         : step === 3
           ? 'Step 3 of 3 · Mindset Check-In'
           : 'Check-In Complete';
@@ -171,12 +239,12 @@ export function OnboardingModal({
               id="onboarding-title"
               className="font-display text-2xl sm:text-[28px] font-medium text-slate-100 tracking-tight mb-3 text-balance"
             >
-              Meet StillMind — a calm voice space whenever you need to talk
+              Meet StillMind — a private space whenever you need to talk
             </h1>
 
             <p className="text-[15px] leading-relaxed text-slate-300 mb-5">
-              StillMind is an interactive AI voice companion built to feel like a
-              gentle, judgment-free phone call in conversational Hinglish or
+              StillMind is an interactive AI voice and chat companion built to
+              feel like a gentle, judgment-free conversation in Hinglish or
               English—morning, afternoon, or late at night.
             </p>
 
@@ -195,49 +263,111 @@ export function OnboardingModal({
 
             <div className="text-xs leading-relaxed text-slate-400 border-t border-slate-800/80 pt-4 mb-6 space-y-1">
               <p>
-                Next, a quick 1-minute check-in asks your name, region, reason
-                for calling, and current mindset so StillMind can support you
-                thoughtfully.
+                Next, a quick 1-minute check-in asks for an anonymous pseudonym,
+                your gender, voice &amp; companion nickname preferences, region,
+                reason for visiting, and current mindset.
               </p>
               <p>
-                Live voice audio streams in real time without saving raw audio
-                recordings.
+                Keep your name pseudonymous—you never need to share your real
+                identity.
               </p>
+            </div>
+
+            {/* Terms & Conditions Checkbox */}
+            <div className="rounded-xl bg-[#0D1322] border border-slate-800/90 p-3.5 sm:p-4 mb-5">
+              <label
+                htmlFor="accept-terms-checkbox"
+                className="flex items-start gap-3 cursor-pointer select-none"
+              >
+                <input
+                  id="accept-terms-checkbox"
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0F19] accent-[#A78BFA] cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
+                />
+                <span className="text-xs sm:text-[13px] leading-relaxed text-slate-200">
+                  I agree to the{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setShowTermsDetails((prev) => !prev);
+                    }}
+                    className="font-medium text-[#5EEAD4] hover:text-[#99F6E4] underline underline-offset-4 cursor-pointer"
+                  >
+                    Terms &amp; Conditions
+                  </button>{' '}
+                  and understand that StillMind is an AI companion, not a
+                  licensed human therapist or medical service.
+                </span>
+              </label>
+
+              {showTermsDetails && (
+                <ul className="mt-3 pt-3 border-t border-slate-800/80 space-y-1.5 text-[11px] leading-relaxed text-slate-400">
+                  <li>
+                    • Support boundary: Conversations are generated by AI for
+                    reflective emotional support and do not constitute therapy,
+                    medical advice, or diagnosis.
+                  </li>
+                  <li>
+                    • Privacy &amp; pseudonymity: Keep your check-in name
+                    pseudonymous; live voice audio streams in real time without
+                    storing raw audio files.
+                  </li>
+                  <li>
+                    • Crisis care: If you are experiencing thoughts of self-harm
+                    or urgent distress, please stop and contact a qualified
+                    emergency helpline immediately.
+                  </li>
+                </ul>
+              )}
             </div>
 
             <button
               type="button"
+              disabled={!acceptedTerms}
               onClick={() => setStep(2)}
-              className="w-full min-h-[46px] px-5 py-3 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] active:scale-[0.99] text-[#0B0F19] font-semibold text-sm transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
+              className="w-full min-h-[46px] px-5 py-3 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] active:scale-[0.99] disabled:opacity-40 disabled:hover:bg-[#A78BFA] disabled:active:scale-100 disabled:cursor-not-allowed text-[#0B0F19] font-semibold text-sm transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
             >
               I Understand &amp; Continue
             </button>
           </div>
         )}
 
-        {/* Step 2: Name, Region, Particular Reason */}
+        {/* Step 2: Pseudonym, Gender, Companion Voice & Nickname, Region, Reason */}
         {step === 2 && (
           <div>
             <h1
               id="onboarding-title"
               className="font-display text-2xl font-medium text-slate-100 tracking-tight mb-2 text-balance"
             >
-              Tell StillMind a little about you
+              Set up your private check-in
             </h1>
             <p className="text-sm text-slate-400 mb-6">
-              This helps tailor the conversation to your comfort, language tone,
-              and reason for reaching out today.
+              Choose a pseudonymous name for yourself and personalize your AI
+              companion’s voice and nickname.
             </p>
 
             <div className="space-y-5">
-              {/* Name */}
+              {/* Pseudonymous Name */}
               <div>
-                <label
-                  htmlFor="prescreen-name"
-                  className="block text-xs font-medium text-slate-300 mb-2"
-                >
-                  What name or nickname should StillMind call you?
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="prescreen-name"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Choose a pseudonym or alias
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleSuggestPseudonym}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#5EEAD4] hover:text-[#99F6E4] transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Suggest alias</span>
+                  </button>
+                </div>
                 <input
                   id="prescreen-name"
                   type="text"
@@ -247,9 +377,115 @@ export function OnboardingModal({
                     setPreferredName(e.target.value);
                     if (validationError) setValidationError(null);
                   }}
-                  placeholder="e.g., Aarav, Priya, or a nickname"
+                  placeholder="e.g., Noor, Sukun, Rahi, or any alias"
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0D1322] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#A78BFA]"
                 />
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  For your privacy, keep this pseudonymous rather than using your
+                  real full name.
+                </p>
+              </div>
+
+              {/* Gender */}
+              <div>
+                <span className="block text-xs font-medium text-slate-300 mb-2">
+                  Gender
+                </span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {GENDER_OPTIONS.map((opt) => {
+                    const active = gender === opt;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          setGender(opt);
+                          if (validationError) setValidationError(null);
+                        }}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-center text-xs font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#A78BFA]/15 border-[#A78BFA]/70 text-slate-100'
+                            : 'bg-[#0D1322] border-slate-800/90 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* AI Companion Voice & Nickname */}
+              <div className="rounded-xl bg-[#0D1322]/75 border border-slate-800/90 p-4 space-y-4">
+                <div>
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-slate-300 mb-2">
+                    <Volume2 className="w-3.5 h-3.5 text-[#5EEAD4]" />
+                    <span>Choose AI companion voice</span>
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCompanionVoice('female')}
+                      className={`min-h-[48px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                        companionVoice === 'female'
+                          ? 'bg-[#A78BFA]/15 border-[#A78BFA]/70 text-slate-100'
+                          : 'bg-[#0B0F19] border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">Female Voice</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Warm, gentle &amp; calm
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompanionVoice('male')}
+                      className={`min-h-[48px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                        companionVoice === 'male'
+                          ? 'bg-[#A78BFA]/15 border-[#A78BFA]/70 text-slate-100'
+                          : 'bg-[#0B0F19] border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">Male Voice</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Grounded, steady &amp; friendly
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label
+                      htmlFor="prescreen-companion-name"
+                      className="block text-xs font-medium text-slate-300"
+                    >
+                      Nickname for your AI companion{' '}
+                      <span className="text-slate-500">(Optional)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleSuggestCompanionNickname}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#5EEAD4] hover:text-[#99F6E4] transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Suggest nickname</span>
+                    </button>
+                  </div>
+                  <input
+                    id="prescreen-companion-name"
+                    type="text"
+                    maxLength={40}
+                    value={companionName}
+                    onChange={(e) => setCompanionName(e.target.value)}
+                    placeholder={
+                      companionVoice === 'male'
+                        ? 'e.g., Kabir, Rohan, Dost, or leave as StillMind'
+                        : 'e.g., Asha, Ira, Tara, or leave as StillMind'
+                    }
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0F19] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#A78BFA]"
+                  />
+                </div>
               </div>
 
               {/* Region */}
@@ -403,8 +639,9 @@ export function OnboardingModal({
               Quick mindset check-in
             </h1>
             <p className="text-sm text-slate-400 mb-6">
-              Answer honestly so StillMind knows how gentle and paced to be. This
-              is a reflective check-in, not a medical screening.
+              Answer honestly so {resolvedCompanionName} knows how gentle and
+              paced to be. This is a reflective check-in, not a medical
+              screening.
             </p>
 
             <div className="space-y-5">
@@ -441,7 +678,7 @@ export function OnboardingModal({
               {/* Support Style */}
               <div className="pt-1">
                 <p className="text-sm font-medium text-slate-200 mb-2.5">
-                  How would you like StillMind to respond today?
+                  How would you like {resolvedCompanionName} to respond today?
                 </p>
                 <div className="space-y-2">
                   {SUPPORT_PREFERENCE_OPTIONS.map((opt) => {
@@ -541,11 +778,15 @@ export function OnboardingModal({
               <HeartHandshake className="w-5 h-5" />
             </div>
 
-            <div className="text-xs text-slate-400 mb-1.5">
-              <span>{preferredName.trim() || 'Friend'}</span>
-              <span aria-hidden="true" className="mx-2">
-                ·
-              </span>
+            <div className="text-xs text-slate-400 mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>{preferredName.trim() || 'Friend'} (alias)</span>
+              {gender && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{gender}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
               <span>{resolvedRegion}</span>
             </div>
 
@@ -561,6 +802,16 @@ export function OnboardingModal({
             </p>
 
             <div className="rounded-xl bg-[#0D1322] border border-slate-800/90 p-4 mb-6 space-y-2 text-xs text-slate-300">
+              <div>
+                <span className="text-slate-400">Your companion: </span>
+                <span className="text-slate-100 font-medium">
+                  {resolvedCompanionName}
+                </span>
+                <span className="text-slate-400">
+                  {' '}
+                  ({companionVoice === 'male' ? 'Male voice' : 'Female voice'})
+                </span>
+              </div>
               <div>
                 <span className="text-slate-400">Focus for today: </span>
                 <span className="text-slate-100 font-medium">{primaryReason}</span>

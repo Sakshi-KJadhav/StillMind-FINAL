@@ -21,16 +21,26 @@ import {
   getUserSessions,
   saveTherapySession,
 } from './src/db/sessions.ts';
+import {
+  appendConversationMessages,
+  deleteAllUserMessages,
+  getUserConversationMessages,
+} from './src/db/messages.ts';
 import type { TranscriptEntry } from './src/db/schema.ts';
 import { type AuthRequest, optionalAuth, requireAuth } from './src/middleware/auth.ts';
 import {
   buildTherapistSystemInstruction,
+  generateChatReply,
   generateMemoryEmbedding,
   generateSessionReflection,
   liveAi,
 } from './src/server/gemini.ts';
 import { detectCrisisKeywords } from './src/shared/crisis.ts';
 import { sanitizePreScreeningProfile } from './src/shared/preScreening.ts';
+import {
+  sanitizeConversationHistory,
+  type ConversationMessage,
+} from './src/shared/conversation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -174,10 +184,154 @@ app.post('/api/sessions/reflect', optionalAuth, async (req: AuthRequest, res) =>
   }
 });
 
-// Delete all memories for the authenticated user
+// Load unified chat + voice call thread for authenticated user
+app.get('/api/messages', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const messages = await getUserConversationMessages(req.dbUser!.id, 60);
+    res.json({ messages });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to load messages.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// Sync finalized voice-call turns into the persistent WhatsApp-style thread
+app.post('/api/messages/sync', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const rawEntries = sanitizeConversationHistory(req.body?.messages, 60);
+    if (rawEntries.length === 0) {
+      return res.json({ synced: 0 });
+    }
+    const inserted = await appendConversationMessages(
+      req.dbUser!.id,
+      rawEntries.map((item) => ({
+        role: item.role,
+        text: item.text,
+        channel: item.channel,
+        createdAt: new Date(item.timestamp),
+      }))
+    );
+    res.json({ synced: inserted.length, messages: inserted });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to sync call messages.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// WhatsApp-style text chat endpoint sharing context with voice calls
+app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({
+        error:
+          'Gemini API key is not set. Please select or add GEMINI_API_KEY in Settings > Secrets.',
+      });
+    }
+
+    const userMessage =
+      typeof req.body?.message === 'string'
+        ? req.body.message.replace(/\r\n/g, '\n').trim().slice(0, 2000)
+        : '';
+
+    if (!userMessage) {
+      return res.status(400).json({ error: 'Message text is required.' });
+    }
+
+    const crisisCheck = detectCrisisKeywords(userMessage);
+    if (crisisCheck.triggered) {
+      return res.json({
+        crisis: true,
+        matchedTerm: crisisCheck.matchedTerm,
+      });
+    }
+
+    const preScreening = sanitizePreScreeningProfile(req.body?.preScreening);
+    let recentThread = sanitizeConversationHistory(req.body?.history, 30);
+    let recentMemories: Awaited<ReturnType<typeof getRecentSessionSummaries>> = [];
+
+    if (req.dbUser) {
+      try {
+        recentMemories = await getRecentSessionSummaries(req.dbUser.id, 3);
+        if (recentThread.length === 0) {
+          recentThread = await getUserConversationMessages(req.dbUser.id, 30);
+        }
+      } catch (dbErr) {
+        console.warn('Non-fatal chat context load error:', dbErr);
+      }
+    }
+
+    const systemInstruction = buildTherapistSystemInstruction(
+      recentMemories,
+      preScreening,
+      { mode: 'chat', recentThread, latestUserMessage: userMessage }
+    );
+
+    const reply = await generateChatReply(
+      systemInstruction,
+      recentThread,
+      userMessage
+    );
+
+    const now = new Date();
+    let savedToMemory = false;
+
+    if (req.dbUser) {
+      try {
+        await appendConversationMessages(req.dbUser.id, [
+          {
+            role: 'user',
+            text: userMessage,
+            channel: 'chat',
+            createdAt: now,
+          },
+          {
+            role: 'assistant',
+            text: reply,
+            channel: 'chat',
+            createdAt: new Date(now.getTime() + 1),
+          },
+        ]);
+        savedToMemory = true;
+      } catch (dbErr) {
+        console.warn('Non-fatal chat message save error:', dbErr);
+      }
+    }
+
+    return res.json({
+      reply,
+      timestamp: now.toISOString(),
+      savedToMemory,
+    });
+  } catch (error: unknown) {
+    console.error('Error generating chat reply:', error);
+    const rawMsg = error instanceof Error ? error.message : 'Failed to send message.';
+    const isQuota =
+      rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED');
+    const isBusy =
+      rawMsg.includes('503') ||
+      rawMsg.includes('UNAVAILABLE') ||
+      rawMsg.includes('high demand') ||
+      rawMsg.includes('AbortError');
+    if (isQuota && !rawMsg.includes('503')) {
+      return res.status(429).json({
+        error:
+          'Daily free-tier AI quota reached. Please select a billing-enabled API key in Settings > Secrets or try again later.',
+      });
+    }
+    return res.status(isBusy || isQuota ? 503 : 500).json({
+      error:
+        isBusy || isQuota
+          ? 'StillMind is taking a quick moment due to high demand. Please resend your message in a few seconds.'
+          : 'Unable to send your message right now. Please try again.',
+    });
+  }
+});
+
+// Delete all memories and synced conversation history for the authenticated user
 app.delete('/api/sessions', requireAuth, async (req: AuthRequest, res) => {
   try {
     await deleteAllUserSessions(req.dbUser!.id);
+    await deleteAllUserMessages(req.dbUser!.id);
     res.json({ deleted: true });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Failed to delete memories.';
@@ -240,7 +394,13 @@ wss.on('connection', (clientWs) => {
   clientWs.on('message', async (raw) => {
     if (isClosed) return;
 
-    let msg: { type?: string; idToken?: string; data?: string; preScreening?: unknown };
+    let msg: {
+      type?: string;
+      idToken?: string;
+      data?: string;
+      preScreening?: unknown;
+      recentThread?: unknown;
+    };
     try {
       msg = JSON.parse(raw.toString());
     } catch {
@@ -260,6 +420,10 @@ wss.on('connection', (clientWs) => {
         }
 
         let recentMemories: Awaited<ReturnType<typeof getRecentSessionSummaries>> = [];
+        let recentThread: ConversationMessage[] = sanitizeConversationHistory(
+          msg.recentThread,
+          24
+        );
 
         if (typeof msg.idToken === 'string' && msg.idToken.length > 0) {
           try {
@@ -270,15 +434,22 @@ wss.on('connection', (clientWs) => {
               typeof decoded.name === 'string' ? decoded.name : null
             );
             recentMemories = await getRecentSessionSummaries(dbUser.id, 3);
+            if (recentThread.length === 0) {
+              recentThread = await getUserConversationMessages(dbUser.id, 24);
+            }
           } catch (authErr) {
             console.warn('Live call auth verification skipped:', authErr);
           }
         }
 
         const preScreening = sanitizePreScreeningProfile(msg.preScreening);
+        const companionName = preScreening?.companionName?.trim() || 'StillMind';
+        const voiceName =
+          preScreening?.companionVoice === 'male' ? 'Charon' : 'Kore';
         const systemInstruction = buildTherapistSystemInstruction(
           recentMemories,
-          preScreening
+          preScreening,
+          { mode: 'call', recentThread }
         );
 
         const session = await liveAi.live.connect({
@@ -287,7 +458,7 @@ wss.on('connection', (clientWs) => {
             responseModalities: [Modality.AUDIO],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: 'Kore' },
+                prebuiltVoiceConfig: { voiceName },
               },
             },
             inputAudioTranscription: {},
@@ -386,17 +557,20 @@ wss.on('connection', (clientWs) => {
 
         liveSession = session;
 
-        // Warm opening greeting on call answer
+        // Warm opening greeting on call answer (continuing seamlessly if there's synced chat/call history)
         const nameHint =
           preScreening?.preferredName && preScreening.preferredName !== 'Friend'
             ? preScreening.preferredName
             : null;
+        const lastMessage = recentThread[recentThread.length - 1];
         const greetingPrompt =
-          recentMemories.length > 0
-            ? `The phone call just connected. Greet ${nameHint ? nameHint : 'the returning caller'} warmly in 1-2 short soothing Hinglish sentences as StillMind, gently referencing past context or today's check-in focus if natural, and ask how they are feeling right now.`
-            : preScreening
-              ? `The phone call just connected. Greet ${nameHint ? nameHint : 'the caller'} warmly in 1-2 short soothing Hinglish sentences as StillMind, gently acknowledging what brought them here today (${preScreening.primaryReason}), and invite them to share at their own pace.`
-              : 'The phone call just connected. Greet the caller warmly in 1-2 short soothing Hinglish sentences as StillMind and gently ask what is on their mind right now.';
+          recentThread.length > 0
+            ? `The caller (${nameHint ?? 'user'}) just switched into this live voice call from your ongoing text/call thread (last message was from ${lastMessage.role === 'user' ? 'the caller' : 'you'}: "${lastMessage.text.slice(0, 120)}"). Speak as ${companionName}. Greet ${nameHint ?? 'them'} warmly in 1-2 short sentences, matching the exact language (English, Hinglish, or Hindi), formality, and emotional tone from the thread, and continue right where your conversation left off so they don't have to repeat what they just texted.`
+            : recentMemories.length > 0
+              ? `The phone call just connected. Speak as ${companionName}. Greet ${nameHint ? nameHint : 'the returning caller'} warmly in 1-2 short soothing sentences, gently referencing past context or today's check-in focus if natural, and mirror their language and tone as soon as they speak.`
+              : preScreening
+                ? `The phone call just connected. Speak as ${companionName}. Greet ${nameHint ? nameHint : 'the caller'} warmly in 1-2 short soothing sentences, gently acknowledging what brought them here today (${preScreening.primaryReason}), and mirror their language and tone as soon as they speak.`
+                : `The phone call just connected. Speak as ${companionName}. Greet the caller warmly in 1-2 short soothing sentences, invite them to share what's on their mind, and mirror their language and tone as they speak.`;
 
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: greetingPrompt }] }],

@@ -1,10 +1,18 @@
-export type SupportPreference =
-  | 'listen'
-  | 'untangle'
-  | 'grounding';
+export type SupportPreference = 'listen' | 'untangle' | 'grounding';
+
+export type UserGender =
+  | 'Female'
+  | 'Male'
+  | 'Non-binary'
+  | 'Prefer not to say';
+
+export type CompanionVoice = 'female' | 'male';
 
 export interface PreScreeningProfile {
-  preferredName: string;
+  preferredName: string; // Pseudonym / alias chosen by the user
+  gender: UserGender;
+  companionVoice: CompanionVoice;
+  companionName: string; // Nickname given to the AI companion
   region: string;
   primaryReason: string;
   reasonDetails: string;
@@ -14,6 +22,32 @@ export interface PreScreeningProfile {
   supportPreference: SupportPreference;
   completedAt: string;
 }
+
+export const GENDER_OPTIONS: readonly UserGender[] = [
+  'Female',
+  'Male',
+  'Non-binary',
+  'Prefer not to say',
+] as const;
+
+export const PSEUDONYM_SUGGESTIONS = [
+  'Sukun',
+  'Noor',
+  'Rahi',
+  'Kiran',
+  'Tara',
+  'Aasman',
+  'River',
+  'Cloud',
+] as const;
+
+export const COMPANION_NICKNAME_SUGGESTIONS: Record<
+  CompanionVoice,
+  readonly string[]
+> = {
+  female: ['Asha', 'Ira', 'Meera', 'Sana', 'Tara'],
+  male: ['Kabir', 'Aarav', 'Rohan', 'Veer', 'Aman'],
+};
 
 export const REGION_OPTIONS = [
   'North India',
@@ -63,7 +97,12 @@ export const MINDSET_QUESTIONS: Array<{
   {
     id: 'heaviness',
     prompt: 'Over the last few days, how heavy or overwhelmed has your mind felt?',
-    options: ['Light & steady', 'Mildly weighed down', 'Noticeably heavy', 'Very overwhelmed'],
+    options: [
+      'Light & steady',
+      'Mildly weighed down',
+      'Noticeably heavy',
+      'Very overwhelmed',
+    ],
   },
   {
     id: 'racing',
@@ -73,7 +112,12 @@ export const MINDSET_QUESTIONS: Array<{
   {
     id: 'energy',
     prompt: 'How emotionally drained or low on energy do you feel today?',
-    options: ['Rested & steady', 'A little tired', 'Fairly drained', 'Deeply exhausted'],
+    options: [
+      'Rested & steady',
+      'A little tired',
+      'Fairly drained',
+      'Deeply exhausted',
+    ],
   },
   {
     id: 'connection',
@@ -87,7 +131,10 @@ export function evaluateMindset(scores: [number, number, number, number]): {
   label: string;
   guidance: string;
 } {
-  const total = scores.reduce((sum, val) => sum + Math.max(0, Math.min(3, Math.round(val))), 0);
+  const total = scores.reduce(
+    (sum, val) => sum + Math.max(0, Math.min(3, Math.round(val))),
+    0
+  );
 
   if (total <= 3) {
     return {
@@ -126,7 +173,21 @@ function cleanText(value: unknown, maxLen: number): string {
   return value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
 }
 
-export function sanitizePreScreeningProfile(raw: unknown): PreScreeningProfile | null {
+function sanitizeGender(raw: unknown): UserGender {
+  if (
+    raw === 'Female' ||
+    raw === 'Male' ||
+    raw === 'Non-binary' ||
+    raw === 'Prefer not to say'
+  ) {
+    return raw;
+  }
+  return 'Prefer not to say';
+}
+
+export function sanitizePreScreeningProfile(
+  raw: unknown
+): PreScreeningProfile | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
 
@@ -134,12 +195,18 @@ export function sanitizePreScreeningProfile(raw: unknown): PreScreeningProfile |
   const region = cleanText(obj.region, 80);
   const primaryReason = cleanText(obj.primaryReason, 120);
   const reasonDetails = cleanText(obj.reasonDetails, 240);
+  const companionName = cleanText(obj.companionName, 40);
+  const companionVoice: CompanionVoice =
+    obj.companionVoice === 'male' ? 'male' : 'female';
+  const gender = sanitizeGender(obj.gender);
 
   if (!preferredName && !region && !primaryReason) {
     return null;
   }
 
-  const rawScores = Array.isArray(obj.mindsetScores) ? obj.mindsetScores : [1, 1, 1, 1];
+  const rawScores = Array.isArray(obj.mindsetScores)
+    ? obj.mindsetScores
+    : [1, 1, 1, 1];
   const mindsetScores: [number, number, number, number] = [
     Math.max(0, Math.min(3, Math.round(Number(rawScores[0]) || 0))),
     Math.max(0, Math.min(3, Math.round(Number(rawScores[1]) || 0))),
@@ -155,6 +222,9 @@ export function sanitizePreScreeningProfile(raw: unknown): PreScreeningProfile |
 
   return {
     preferredName: preferredName || 'Friend',
+    gender,
+    companionVoice,
+    companionName: companionName || 'StillMind',
     region: region || 'Not specified',
     primaryReason: primaryReason || 'General emotional support',
     reasonDetails,
