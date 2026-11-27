@@ -154,6 +154,49 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
   }
 }
 
+export function signRoomClientToken(roomCode: string): string {
+  const exp = Date.now() + 24 * 60 * 60 * 1000;
+  const payload = Buffer.from(JSON.stringify({ roomCode, exp }), 'utf8').toString(
+    'base64url'
+  );
+  const sig = crypto
+    .createHmac('sha256', RUNTIME_AUTH_SECRET)
+    .update(`smr1.${payload}`)
+    .digest('base64url');
+  return `smr1.${payload}.${sig}`;
+}
+
+export function verifyRoomClientToken(
+  roomCode: string,
+  token: string | null | undefined
+): boolean {
+  if (!token || !token.startsWith('smr1.')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [, payload, sig] = parts;
+  if (!payload || !sig) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', RUNTIME_AUTH_SECRET)
+    .update(`smr1.${payload}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length) return false;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return false;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as { roomCode?: string; exp?: number };
+    return (
+      parsed.roomCode === roomCode &&
+      typeof parsed.exp === 'number' &&
+      Date.now() <= parsed.exp
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isRealEnvValue(val: string | undefined): val is string {
   const trimmed = val?.trim();
   if (!trimmed) return false;

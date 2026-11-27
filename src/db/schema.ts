@@ -9,6 +9,7 @@ import {
   timestamp,
   vector,
 } from 'drizzle-orm/pg-core';
+import type { SharedReflectionSnapshot } from '../shared/therapists.ts';
 
 export interface TranscriptEntry {
   role: 'user' | 'assistant';
@@ -23,6 +24,8 @@ export const users = pgTable('users', {
   displayName: text('display_name'),
   passwordHash: text('password_hash'),
   emailVerified: boolean('email_verified').default(false).notNull(),
+  reflectionShareConsent: boolean('reflection_share_consent').default(false).notNull(),
+  reflectionShareConsentAt: timestamp('reflection_share_consent_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -79,10 +82,64 @@ export const conversationMessages = pgTable('conversation_messages', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const therapists = pgTable('therapists', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  fullName: text('full_name').notNull(),
+  email: text('email').notNull(),
+  accessTokenHash: text('access_token_hash').notNull(),
+  practiceType: text('practice_type').notNull(),
+  qualification: text('qualification').notNull(),
+  licenseBody: text('license_body').notNull(),
+  licenseNumber: text('license_number').notNull(),
+  yearsExperience: integer('years_experience').default(1).notNull(),
+  supervisedHours: integer('supervised_hours').default(0).notNull(),
+  specializations: jsonb('specializations').$type<string[]>().default([]).notNull(),
+  languages: jsonb('languages').$type<string[]>().default([]).notNull(),
+  region: text('region').notNull(),
+  bio: text('bio').notNull(),
+  sessionFeeInr: integer('session_fee_inr').default(0).notNull(),
+  offersDiscoveryCall: boolean('offers_discovery_call').default(true).notNull(),
+  credentialStatus: text('credential_status').notNull(),
+  verificationNotes: text('verification_notes'),
+  termsAccepted: boolean('terms_accepted').default(false).notNull(),
+  termsAcceptedAt: timestamp('terms_accepted_at'),
+  isAvailableNow: boolean('is_available_now').default(true).notNull(),
+  supportsVideo: boolean('supports_video').default(true).notNull(),
+  supportsVoice: boolean('supports_voice').default(true).notNull(),
+  sessionsCompleted: integer('sessions_completed').default(0).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const therapistConnections = pgTable('therapist_connections', {
+  id: serial('id').primaryKey(),
+  roomCode: text('room_code').notNull().unique(),
+  therapistId: integer('therapist_id')
+    .references(() => therapists.id, { onDelete: 'cascade' })
+    .notNull(),
+  clientUserId: integer('client_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  clientAlias: text('client_alias').notNull(),
+  callMode: text('call_mode').notNull(),
+  status: text('status').default('waiting').notNull(),
+  clientReflectionConsent: boolean('client_reflection_consent')
+    .default(false)
+    .notNull(),
+  sharedMemorySnapshot: jsonb('shared_memory_snapshot')
+    .$type<SharedReflectionSnapshot | null>()
+    .default(null),
+  startedAt: timestamp('started_at').defaultNow().notNull(),
+  endedAt: timestamp('ended_at'),
+  durationSeconds: integer('duration_seconds').default(0).notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(therapySessions),
   chatThreads: many(chatThreads),
   messages: many(conversationMessages),
+  therapistProfiles: many(therapists),
 }));
 
 export const therapySessionsRelations = relations(therapySessions, ({ one }) => ({
@@ -110,6 +167,28 @@ export const conversationMessagesRelations = relations(
     thread: one(chatThreads, {
       fields: [conversationMessages.threadId],
       references: [chatThreads.id],
+    }),
+  })
+);
+
+export const therapistsRelations = relations(therapists, ({ one, many }) => ({
+  user: one(users, {
+    fields: [therapists.userId],
+    references: [users.id],
+  }),
+  connections: many(therapistConnections),
+}));
+
+export const therapistConnectionsRelations = relations(
+  therapistConnections,
+  ({ one }) => ({
+    therapist: one(therapists, {
+      fields: [therapistConnections.therapistId],
+      references: [therapists.id],
+    }),
+    clientUser: one(users, {
+      fields: [therapistConnections.clientUserId],
+      references: [users.id],
     }),
   })
 );

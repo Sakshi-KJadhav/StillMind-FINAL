@@ -110,9 +110,9 @@ export function BreathingOrb({
       {/* Soft ripple rings when AI speaks */}
       {isSpeaking && (
         <>
-          <div className="absolute w-52 h-52 sm:w-56 sm:h-56 rounded-full border border-[#A78BFA]/35 animate-orb-ripple" />
+          <div className="absolute w-52 h-52 sm:w-56 sm:h-56 rounded-full border border-violet-500/40 dark:border-[#A78BFA]/35 animate-orb-ripple" />
           <div
-            className="absolute w-52 h-52 sm:w-56 sm:h-56 rounded-full border border-[#5EEAD4]/25 animate-orb-ripple"
+            className="absolute w-52 h-52 sm:w-56 sm:h-56 rounded-full border border-teal-600/35 dark:border-[#5EEAD4]/25 animate-orb-ripple"
             style={{ animationDelay: '1.2s' }}
           />
         </>
@@ -125,10 +125,10 @@ export function BreathingOrb({
           callState === 'idle' ? 'animate-orb-breathe' : ''
         } ${
           isConnecting
-            ? 'border-[#A78BFA]/45 animate-pulse'
+            ? 'border-violet-500/50 dark:border-[#A78BFA]/45 animate-pulse'
             : isSpeaking
-              ? 'border-[#A78BFA]/45'
-              : 'border-[#5EEAD4]/35'
+              ? 'border-violet-500/50 dark:border-[#A78BFA]/45'
+              : 'border-teal-600/45 dark:border-[#5EEAD4]/35'
         }`}
       />
 

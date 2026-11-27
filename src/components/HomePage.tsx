@@ -1,13 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Globe2, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
+import {
+  ArrowRight,
+  Globe2,
+  KeyRound,
+  LogIn,
+  Phone,
+  ShieldCheck,
+  Sparkles,
+  Stethoscope,
+  Video,
+} from 'lucide-react';
 import { StillMindLogo } from './StillMindLogo';
+import { ThemeToggle } from './ThemeToggle';
+import { SwipeDeck } from './SwipeDeck';
+import {
+  PRACTICE_TYPE_LABELS,
+  type TherapistProfilePublic,
+} from '../shared/therapists';
 import calmSanctuaryImg from '../assets/images/stillmind_calm_sanctuary_1795710613092.jpg';
+import therapistUntanglingImg from '../assets/images/therapist_untangling_thoughts_1795782890072.jpg';
+import voiceSanctuaryImg from '../assets/images/voice_reflection_sanctuary_1795782890364.jpg';
+import clarityJournalImg from '../assets/images/clarity_memory_journal_1795782890283.jpg';
 
 interface HomePageProps {
   onSignIn: () => Promise<void>;
   onOpenEmailAuth: (tab: 'signin' | 'signup') => void;
   onContinueAsGuest: () => void;
   authError: string | null;
+  hasTherapistProfile?: boolean;
+  onConnectTherapists: () => void;
+  onOpenApplyTherapistPage: () => void;
+  onOpenTherapistDesk: () => void;
 }
 
 const HOW_IT_WORKS_STEPS = [
@@ -15,35 +38,100 @@ const HOW_IT_WORKS_STEPS = [
     num: '01.',
     title: 'Quick private check-in',
     description:
-      'Review clear safety boundaries, choose an anonymous pseudonym instead of your real name, share your gender & region, and set your AI companion’s voice and nickname.',
+      'Review clear boundaries, choose an anonymous pseudonym instead of your real name, share your region, and pick your AI companion’s voice and nickname.',
   },
   {
     num: '02.',
-    title: 'Talk or text in any regional language',
+    title: 'Talk or text in any language',
     description:
-      'Start a real-time voice call or send a calm private message. Your companion mirrors your language and dialect—anywhere in the world—and respects natural thinking pauses.',
+      'Start a live voice call or send a calm message. Your companion adapts to your regional dialect and natural pauses without rushing you.',
   },
   {
     num: '03.',
     title: 'Switch seamlessly between chat & call',
     description:
-      'Move from texting to calling mid-conversation without repeating yourself. Both share one continuous synced thread and emotional context.',
+      'Move from texting to calling mid-conversation without repeating yourself. Both stay synced inside your private logged-in account.',
   },
   {
     num: '04.',
-    title: 'Reflect & revisit in your Memory sidebar',
+    title: 'Connect with a therapist with clarity',
     description:
-      'End a call with a gentle mood reflection card and takeaways. When signed in, revisit, search, export as PDF, or erase past memories anytime.',
+      'Whenever you want human guidance, connect over video or voice with verified therapists who receive your saved reflection summary automatically.',
   },
 ];
 
-const AMBIENT_MOTES = [
-  { top: '14%', left: '12%', size: 3, delay: '0s', duration: '9s' },
-  { top: '26%', left: '78%', size: 2, delay: '1.5s', duration: '11s' },
-  { top: '42%', left: '34%', size: 2.5, delay: '3s', duration: '10s' },
-  { top: '58%', left: '86%', size: 3, delay: '0.8s', duration: '12s' },
-  { top: '71%', left: '19%', size: 2, delay: '2.2s', duration: '9.5s' },
-  { top: '83%', left: '62%', size: 3, delay: '4s', duration: '11.5s' },
+const VISUAL_STORY_SLIDES = [
+  {
+    id: 'untangle',
+    tabLabel: 'Untangling Thoughts',
+    kicker: 'Human Care & Clarity',
+    title: 'When your thoughts feel tangled, a therapist helps you sort each thread',
+    description:
+      'Overthinking often turns clear feelings into a knot. Connect directly over private video or voice with verified freelance therapists who see your saved StillMind reflection summary automatically—so you spend your session untangling what matters instead of starting from scratch.',
+    image: therapistUntanglingImg,
+    alt: 'Editorial illustration of a compassionate therapist sitting across from a user, gently untangling a swirling knot of thoughts into calm violet and teal ribbons',
+  },
+  {
+    id: 'voice-call',
+    tabLabel: 'Calm Voice Space',
+    kicker: 'Natural Conversation',
+    title: 'Speak aloud in your own tone—like calling a calm listener',
+    description:
+      'Talk freely in Hindi, Hinglish, English, or any regional language worldwide. StillMind listens patiently through pauses, mirrors your pace, and asks gentle questions that help you discover what you really feel.',
+    image: voiceSanctuaryImg,
+    alt: 'Editorial illustration of a person seated calmly by a dusk window on a peaceful voice call with gentle lavender and teal soundwave ribbons',
+  },
+  {
+    id: 'clarity-memory',
+    tabLabel: 'Clear Reflections',
+    kicker: 'Structured Memory',
+    title: 'Turn heavy late-night thoughts into clear, searchable takeaways',
+    description:
+      'Every logged-in call ends with a quiet mood snapshot and 3 readable takeaways saved to your private Reflections & Memory tab—exportable as PDF or shareable seamlessly when you talk to a therapist.',
+    image: clarityJournalImg,
+    alt: 'Editorial illustration of loose swirling paper ribbons weaving into an open, calm structured reflection journal on a wooden desk',
+  },
+];
+
+const FEATURE_CARDS = [
+  {
+    kicker: 'Continuous Context',
+    title: 'Real-Time Messaging Synced with Live Voice Calls',
+    description:
+      'Write quietly in StillMind’s built-in chat whenever people are around, or switch to a live voice call when speaking feels easier. Both share one living thread inside your logged-in account.',
+    spanClass: 'lg:col-span-7',
+  },
+  {
+    kicker: 'Personalized Comfort',
+    title: 'Choose Female or Male Voice & AI Nickname',
+    description:
+      'Pick the voice that feels safest for you, give your companion a familiar nickname, and keep your own display alias completely pseudonymous.',
+    spanClass: 'lg:col-span-5',
+  },
+  {
+    kicker: 'Global & Regional Fluency',
+    title: 'All Regional Languages Worldwide, Matched to Your Tone',
+    description:
+      'Express yourself naturally—from Hindi, Tamil, Bengali, and Marathi to Spanish, Arabic, or English. StillMind waits patiently through pauses.',
+    spanClass: 'lg:col-span-5',
+    hasGlobe: true,
+  },
+  {
+    kicker: 'Memory & Ownership',
+    title: 'Private Chat Sidebar & Separate Reflections Memory',
+    description:
+      'Your chats and saved reflections stay strictly behind your login. Revisit conversations in the sidebar or search and export reflection cards inside Account.',
+    spanClass: 'lg:col-span-7',
+  },
+];
+
+const QUICK_SECTIONS = [
+  { href: '#top', label: 'Overview' },
+  { href: '#untangling-thoughts', label: 'Untangling Thoughts' },
+  { href: '#how-it-works', label: 'How It Works' },
+  { href: '#features', label: 'Features' },
+  { href: '#therapists', label: 'Therapists' },
+  { href: '#boundaries', label: 'Boundaries' },
 ];
 
 export function HomePage({
@@ -51,48 +139,40 @@ export function HomePage({
   onOpenEmailAuth,
   onContinueAsGuest,
   authError,
+  hasTherapistProfile = false,
+  onConnectTherapists,
+  onOpenApplyTherapistPage,
+  onOpenTherapistDesk,
 }: HomePageProps) {
   const [signingIn, setSigningIn] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
-  const [cursorActive, setCursorActive] = useState(false);
-  const [ripples, setRipples] = useState<
-    Array<{ id: number; x: number; y: number }>
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [failedStorySlides, setFailedStorySlides] = useState<Record<string, boolean>>({});
+  const [availableTherapists, setAvailableTherapists] = useState<
+    TherapistProfilePublic[]
   >([]);
+  const [loadingTherapists, setLoadingTherapists] = useState(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const heroVisualRef = useRef<HTMLDivElement | null>(null);
-  const rippleIdRef = useRef(0);
 
   useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    el.style.setProperty('--glow-x', '50%');
-    el.style.setProperty('--glow-y', '22%');
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/therapists/recommended?availableOnly=true');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.therapists)) {
+          setAvailableTherapists(data.therapists.slice(0, 4));
+        }
+      } catch {
+        // Ignore network failure on public preview
+      } finally {
+        if (!cancelled) setLoadingTherapists(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = rootRef.current;
-    if (!el) return;
-    el.style.setProperty('--glow-x', `${e.clientX}px`);
-    el.style.setProperty('--glow-y', `${e.clientY}px`);
-    if (!cursorActive) setCursorActive(true);
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const id = ++rippleIdRef.current;
-    const x = e.clientX;
-    const y = e.clientY;
-    setRipples((prev) => [...prev.slice(-3), { id, x, y }]);
-    window.setTimeout(() => {
-      setRipples((prev) => prev.filter((r) => r.id !== id));
-    }, 1200);
-  };
-
-  const handleCardPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const card = e.currentTarget;
-    const rect = card.getBoundingClientRect();
-    card.style.setProperty('--card-x', `${e.clientX - rect.left}px`);
-    card.style.setProperty('--card-y', `${e.clientY - rect.top}px`);
-  };
 
   const handleGoogleSignIn = async () => {
     if (signingIn) return;
@@ -107,119 +187,75 @@ export function HomePage({
   return (
     <div
       ref={rootRef}
-      onPointerMove={handlePointerMove}
-      onPointerDown={handlePointerDown}
-      onPointerLeave={() => setCursorActive(false)}
-      className="min-h-screen bg-[#0B0F19] text-slate-100 flex flex-col relative overflow-x-hidden"
+      className="min-h-screen bg-[#F7F9FC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 flex flex-col relative overflow-x-hidden transition-colors duration-200"
     >
-      {/* Static base twilight ambient glow */}
+      {/* Subtle twilight ambient glow (softened for readability in both themes) */}
       <div
-        className="pointer-events-none fixed inset-0 opacity-65"
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 opacity-60 dark:opacity-70"
         style={{
           background:
-            'radial-gradient(circle at 22% 18%, rgba(167,139,250,0.08) 0%, rgba(94,234,212,0.035) 38%, rgba(11,15,25,0) 70%)',
+            'radial-gradient(circle at 22% 14%, rgba(124,58,237,0.07) 0%, rgba(13,148,136,0.045) 38%, transparent 70%)',
         }}
       />
 
-      {/* Interactive hover light that blooms smoothly wherever you move */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 transition-opacity duration-500"
-        style={{
-          opacity: cursorActive ? 1 : 0.35,
-          background:
-            'radial-gradient(620px circle at var(--glow-x, 50%) var(--glow-y, 22%), rgba(167,139,250,0.16) 0%, rgba(94,234,212,0.08) 34%, rgba(11,15,25,0) 72%)',
-        }}
-      />
-
-      {/* Secondary soft ripple lantern that trails slightly tighter */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 transition-opacity duration-300"
-        style={{
-          opacity: cursorActive ? 0.9 : 0,
-          background:
-            'radial-gradient(220px circle at var(--glow-x, 50%) var(--glow-y, 22%), rgba(94,234,212,0.12) 0%, rgba(167,139,250,0.05) 48%, rgba(11,15,25,0) 75%)',
-        }}
-      />
-
-      {/* Gentle drifting starlight motes */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 overflow-hidden"
-      >
-        {AMBIENT_MOTES.map((mote, idx) => (
-          <span
-            key={idx}
-            className="absolute rounded-full bg-[#DDD6FE]/35 animate-orb-breathe"
-            style={{
-              top: mote.top,
-              left: mote.left,
-              width: `${mote.size}px`,
-              height: `${mote.size}px`,
-              animationDelay: mote.delay,
-              animationDuration: mote.duration,
-              boxShadow: '0 0 12px rgba(94, 234, 212, 0.35)',
-            }}
-          />
-        ))}
-        {ripples.map((ripple) => (
-          <span
-            key={ripple.id}
-            className="absolute -translate-x-1/2 -translate-y-1/2 w-28 h-28 rounded-full border border-[#5EEAD4]/30 bg-[#A78BFA]/10 animate-orb-ripple motion-reduce:hidden"
-            style={{ left: `${ripple.x}px`, top: `${ripple.y}px` }}
-          />
-        ))}
-      </div>
-
-      {/* Top Navigation Bar (3-zone contract) */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 py-5 flex items-center justify-between gap-6 border-b border-slate-800/60">
+      {/* Top Navigation Bar (Clean 3-Zone Contract) */}
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 py-4 sm:py-5 flex items-center justify-between gap-6 border-b border-slate-200/90 dark:border-slate-800/70">
         <a
           href="#top"
           aria-label="StillMind Home"
-          className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#5EEAD4] rounded-lg"
+          className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:focus-visible:outline-[#5EEAD4] rounded-lg"
         >
           <StillMindLogo size="md" />
         </a>
 
         <nav
           aria-label="Homepage sections"
-          className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-300"
+          className="hidden lg:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
         >
           <a
+            href="#untangling-thoughts"
+            className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            Clarity &amp; Care
+          </a>
+          <a
             href="#how-it-works"
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             How It Works
           </a>
           <a
             href="#features"
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             Features
           </a>
           <a
-            href="#boundaries"
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+            href="#therapists"
+            className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
-            Boundaries
+            Therapists
+          </a>
+          <a
+            href="/apply-therapist"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenApplyTherapistPage();
+            }}
+            className="hover:text-teal-700 dark:hover:text-[#5EEAD4] transition-colors whitespace-nowrap shrink-0"
+          >
+            Apply as Therapist
           </a>
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => onOpenEmailAuth('signup')}
-            className="hidden sm:inline-flex min-h-[42px] items-center gap-2 px-4 py-2 rounded-xl border border-slate-700/80 bg-[#121827]/80 hover:bg-[#172033] text-slate-200 hover:text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-[#5EEAD4]" />
-            <span>Create Account</span>
-          </button>
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <ThemeToggle />
           <button
             type="button"
             disabled={signingIn}
             onClick={() => onOpenEmailAuth('signin')}
-            className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] active:scale-[0.99] disabled:opacity-60 text-[#0B0F19] text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[38px] sm:min-h-[42px] inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] active:scale-[0.99] disabled:opacity-60 text-white dark:text-[#0B0F19] text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
             <LogIn className="w-4 h-4" />
             <span>{signingIn ? 'Signing in...' : 'Login'}</span>
@@ -227,39 +263,65 @@ export function HomePage({
         </div>
       </header>
 
+      {/* Easy Swipeable Quick-Jump Strip for Touch & Narrow Viewports */}
+      <div className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 pt-3 lg:hidden">
+        <div
+          aria-label="Swipe through page sections"
+          className="flex items-center gap-2 overflow-x-auto snap-x no-scrollbar pb-1"
+        >
+          {QUICK_SECTIONS.map((item) => (
+            <a
+              key={item.href}
+              href={item.href}
+              className="snap-start min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0"
+            >
+              {item.label}
+            </a>
+          ))}
+          <a
+            href="/apply-therapist"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenApplyTherapistPage();
+            }}
+            className="snap-start min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-lg bg-teal-50 dark:bg-[#5EEAD4]/10 border border-teal-200 dark:border-[#5EEAD4]/35 text-xs font-medium text-teal-800 dark:text-[#5EEAD4] whitespace-nowrap shrink-0"
+          >
+            Apply as Therapist
+          </a>
+        </div>
+      </div>
+
       <main id="top" className="relative z-10 flex-1">
-        {/* Hero Section: Calm 2-Column Split */}
-        <section className="w-full max-w-6xl mx-auto px-4 sm:px-8 pt-12 pb-16 sm:pt-16 sm:pb-24">
+        {/* Hero Section: Calm, Highly Readable 2-Column Split */}
+        <section className="w-full max-w-6xl mx-auto px-4 sm:px-8 pt-10 pb-14 sm:pt-16 sm:pb-20">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center">
-              <div className="text-xs font-medium text-slate-400 mb-4 flex flex-wrap items-center gap-2">
+              <div className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-4 flex flex-wrap items-center gap-2">
                 <span>Private emotional support</span>
                 <span aria-hidden="true">·</span>
                 <span>Voice &amp; Chat</span>
                 <span aria-hidden="true">·</span>
-                <span>All regional languages worldwide</span>
+                <span>All regional languages</span>
               </div>
 
               <h1
-                className="font-display font-medium text-slate-100 tracking-tight leading-[1.12] text-balance mb-5"
-                style={{ fontSize: 'clamp(2.25rem, 4vw, 3.35rem)' }}
+                className="font-display font-medium text-slate-900 dark:text-slate-100 tracking-tight leading-[1.12] text-balance mb-5"
+                style={{ fontSize: 'clamp(2.15rem, 4vw, 3.35rem)' }}
               >
-                A quiet space to talk things out—anytime your mind feels full.
+                A quiet space to untangle your thoughts—anytime your mind feels full.
               </h1>
 
-              <p className="text-base leading-relaxed text-slate-300 max-w-xl mb-8">
-                Speak out loud on a live voice call or write calmly in private
-                chat whenever you need someone to listen. StillMind adapts
-                naturally to your tone in every regional and global language
-                around the world—without rushing your pauses or asking for your
-                real name.
+              <p className="text-base leading-relaxed text-slate-700 dark:text-slate-300 max-w-xl mb-8">
+                Speak out loud on a live voice call, reflect privately in chat,
+                or connect directly with verified therapists when you want human
+                guidance. Clear, calm, and easy to explore at your own pace.
               </p>
 
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={() => onOpenEmailAuth('signin')}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] active:scale-[0.99] text-[#0B0F19] font-semibold text-sm transition-all cursor-pointer whitespace-nowrap shadow-lg shadow-[#A78BFA]/15 hover:shadow-[#A78BFA]/30"
+                  className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] active:scale-[0.99] text-white dark:text-[#0B0F19] font-semibold text-sm transition-all cursor-pointer whitespace-nowrap shadow-sm"
                 >
                   <KeyRound className="w-4 h-4" />
                   <span>Login with Password</span>
@@ -269,9 +331,9 @@ export function HomePage({
                   type="button"
                   disabled={signingIn}
                   onClick={handleGoogleSignIn}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-[#5EEAD4]/45 bg-[#121827]/80 hover:bg-[#172033] hover:border-[#5EEAD4] text-slate-100 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-teal-600/40 dark:border-[#5EEAD4]/45 bg-white dark:bg-[#121827] hover:bg-teal-50/70 dark:hover:bg-[#172033] text-slate-800 dark:text-slate-100 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shadow-xs dark:shadow-none"
                 >
-                  <LogIn className="w-4 h-4 text-[#5EEAD4]" />
+                  <LogIn className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
                   <span>
                     {signingIn ? 'Connecting Google...' : 'Sign in with Google'}
                   </span>
@@ -280,108 +342,169 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={onContinueAsGuest}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-slate-700/80 bg-[#121827]/70 hover:bg-[#172033] hover:border-slate-500 text-slate-200 hover:text-white text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700/80 bg-white dark:bg-[#121827]/70 hover:bg-slate-100 dark:hover:bg-[#172033] text-slate-700 dark:text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <span>Continue Privately as Guest</span>
-                  <ArrowRight className="w-4 h-4 text-[#5EEAD4]" />
+                  <span>Try Live Voice Call</span>
+                  <ArrowRight className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
                 </button>
               </div>
 
               {authError && (
-                <p role="alert" className="mt-4 text-xs text-rose-300">
+                <p role="alert" className="mt-4 text-xs text-rose-700 dark:text-rose-300">
                   {authError}
                 </p>
               )}
 
-              <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-400">
+              <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-400">
                 <button
                   type="button"
                   onClick={() => onOpenEmailAuth('signup')}
-                  className="text-[#5EEAD4] hover:text-[#99F6E4] font-medium underline underline-offset-4 cursor-pointer"
+                  className="text-teal-700 dark:text-[#5EEAD4] hover:text-teal-900 dark:hover:text-[#99F6E4] font-medium underline underline-offset-4 cursor-pointer"
                 >
-                  New user? Set password &amp; verify email via OTP
+                  New user? Create account with Password &amp; OTP
                 </button>
                 <span aria-hidden="true">·</span>
-                <span>Or start privately as a guest anytime.</span>
+                <span>Login required to view saved chats &amp; memory.</span>
               </div>
             </div>
 
             <div className="lg:col-span-6">
-              <div
-                ref={heroVisualRef}
-                onPointerMove={handleCardPointerMove}
-                className="group h-full min-h-[280px] sm:min-h-[360px] rounded-2xl overflow-hidden border border-slate-800/90 hover:border-[#A78BFA]/45 bg-[#111726] relative transition-colors duration-300"
-              >
-                {!imgFailed ? (
+              <div className="group h-full min-h-[280px] sm:min-h-[380px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#111726] relative shadow-sm dark:shadow-none">
+                {!heroImgFailed ? (
                   <img
                     src={calmSanctuaryImg}
                     alt="Calm twilight lakeside sanctuary under soft moonlight with gentle water ripples"
                     referrerPolicy="no-referrer"
-                    onError={() => setImgFailed(true)}
-                    className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+                    onError={() => setHeroImgFailed(true)}
+                    className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.02]"
                   />
                 ) : (
                   <div
-                    className="w-full h-full flex flex-col items-center justify-center p-8 text-center"
-                    style={{
-                      background:
-                        'radial-gradient(circle at 50% 45%, rgba(167,139,250,0.18) 0%, rgba(94,234,212,0.08) 45%, rgba(11,15,25,1) 100%)',
-                    }}
+                    className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-slate-100 dark:bg-[#111726]"
                   >
                     <StillMindLogo size="lg" showWordmark={false} />
-                    <p className="mt-4 text-sm text-slate-300">
-                      Quiet sanctuary for voice &amp; chat reflection
+                    <p className="mt-4 text-sm text-slate-700 dark:text-slate-300">
+                      Quiet sanctuary for voice, chat &amp; human care
                     </p>
                   </div>
                 )}
-                {/* Creative interactive twilight gleam across hero artwork on hover */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500"
-                  style={{
-                    background:
-                      'radial-gradient(320px circle at var(--card-x, 50%) var(--card-y, 50%), rgba(94,234,212,0.16) 0%, rgba(167,139,250,0.09) 45%, transparent 75%)',
-                  }}
-                />
-                <div
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background:
-                      'linear-gradient(to top, rgba(11,15,25,0.45) 0%, rgba(11,15,25,0) 40%)',
-                  }}
-                />
               </div>
             </div>
           </div>
         </section>
 
-        {/* How It Works Section */}
+        {/* Visual Graphic Showcase: User & Therapist Untangling Thoughts + Swipeable Stories */}
+        <section
+          id="untangling-thoughts"
+          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-14 sm:py-18 border-t border-slate-200 dark:border-slate-800/70"
+        >
+          <div className="max-w-2xl mb-8">
+            <p className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] mb-2">
+              Visual Guide · Swipe Through Options
+            </p>
+            <h2 className="font-display text-2xl sm:text-4xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+              See how StillMind helps untangle heavy thoughts into calm clarity
+            </h2>
+          </div>
+
+          <SwipeDeck
+            itemsCount={VISUAL_STORY_SLIDES.length}
+            labels={VISUAL_STORY_SLIDES.map((s) => s.tabLabel)}
+            ariaLabel="Visual story showcase"
+          >
+            {VISUAL_STORY_SLIDES.map((slide) => {
+              const failed = Boolean(failedStorySlides[slide.id]);
+              return (
+                <article
+                  key={slide.id}
+                  className="snap-start shrink-0 w-[92%] sm:w-[88%] lg:w-full rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/90 overflow-hidden shadow-sm dark:shadow-none grid grid-cols-1 lg:grid-cols-12 items-stretch"
+                >
+                  <div className="lg:col-span-6 bg-slate-100 dark:bg-[#0D1322] min-h-[240px] sm:min-h-[300px]">
+                    {!failed ? (
+                      <img
+                        src={slide.image}
+                        alt={slide.alt}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedStorySlides((prev) => ({
+                            ...prev,
+                            [slide.id]: true,
+                          }))
+                        }
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
+                        <Sparkles className="w-8 h-8 text-violet-700 dark:text-[#A78BFA] mb-3" />
+                        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                          {slide.tabLabel}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="lg:col-span-6 p-6 sm:p-9 flex flex-col justify-center space-y-4">
+                    <span className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4]">
+                      {slide.kicker}
+                    </span>
+                    <h3 className="font-display text-xl sm:text-2xl font-medium text-slate-900 dark:text-slate-100 leading-snug text-balance">
+                      {slide.title}
+                    </h3>
+                    <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+                      {slide.description}
+                    </p>
+                    <div className="pt-2 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={
+                          slide.id === 'untangle'
+                            ? onConnectTherapists
+                            : () => onOpenEmailAuth('signin')
+                        }
+                        className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#0B0F19] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <span>
+                          {slide.id === 'untangle'
+                            ? 'Browse Available Therapists'
+                            : 'Open Private Workspace'}
+                        </span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </SwipeDeck>
+        </section>
+
+        {/* How It Works Section — Swipeable on Mobile/Tablet, Clean Grid on Desktop */}
         <section
           id="how-it-works"
-          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-16 sm:py-20 border-t border-slate-800/70"
+          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-14 sm:py-18 border-t border-slate-200 dark:border-slate-800/70"
         >
-          <div className="max-w-2xl mb-12">
-            <p className="text-xs font-medium text-[#5EEAD4] mb-2">
+          <div className="max-w-2xl mb-10">
+            <p className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] mb-2">
               How It Works
             </p>
-            <h2 className="font-display text-2xl sm:text-4xl font-medium text-slate-100 tracking-tight text-balance">
+            <h2 className="font-display text-2xl sm:text-4xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
               Thoughtful support in four unhurried steps
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
+          <div className="flex lg:grid lg:grid-cols-4 gap-5 lg:gap-8 overflow-x-auto lg:overflow-visible snap-x snap-mandatory no-scrollbar pb-2">
             {HOW_IT_WORKS_STEPS.map((step) => (
               <div
                 key={step.num}
-                className="group pt-5 border-t border-slate-800/90 hover:border-[#5EEAD4]/60 transition-colors duration-200 flex flex-col"
+                className="snap-start shrink-0 w-[82%] sm:w-[48%] lg:w-auto rounded-2xl lg:rounded-none border border-slate-200 dark:border-slate-800/90 lg:border-0 lg:border-t bg-white dark:bg-[#101626] lg:bg-transparent dark:lg:bg-transparent p-5 lg:p-0 lg:pt-5 shadow-xs lg:shadow-none flex flex-col"
               >
-                <span className="font-mono tabular-nums text-xs text-[#A78BFA] group-hover:text-[#5EEAD4] transition-colors mb-3">
+                <span className="font-mono tabular-nums text-xs font-semibold text-violet-700 dark:text-[#A78BFA] mb-3">
                   {step.num}
                 </span>
-                <h3 className="text-base font-semibold text-slate-100 mb-2.5 leading-snug">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-2.5 leading-snug">
                   {step.title}
                 </h3>
-                <p className="text-sm leading-relaxed text-slate-400 group-hover:text-slate-300 transition-colors">
+                <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                   {step.description}
                 </p>
               </div>
@@ -389,185 +512,266 @@ export function HomePage({
           </div>
         </section>
 
-        {/* Features Asymmetric Bento Section */}
+        {/* Features Asymmetric Bento Section — Swipeable on Narrow Screens */}
         <section
           id="features"
-          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-16 sm:py-20 border-t border-slate-800/70"
+          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-14 sm:py-18 border-t border-slate-200 dark:border-slate-800/70"
         >
-          <div className="max-w-2xl mb-12">
-            <p className="text-xs font-medium text-[#5EEAD4] mb-2">Features</p>
-            <h2 className="font-display text-2xl sm:text-4xl font-medium text-slate-100 tracking-tight text-balance">
+          <div className="max-w-2xl mb-10">
+            <p className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] mb-2">
+              Features
+            </p>
+            <h2 className="font-display text-2xl sm:text-4xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
               Built to feel human, calm, and completely under your control
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <article
-              onPointerMove={handleCardPointerMove}
-              className="group relative overflow-hidden lg:col-span-7 rounded-2xl border border-slate-800/90 hover:border-[#A78BFA]/50 bg-[#101626]/80 p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
-            >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-                style={{
-                  background:
-                    'radial-gradient(360px circle at var(--card-x, 50%) var(--card-y, 50%), rgba(167,139,250,0.14) 0%, rgba(94,234,212,0.06) 45%, transparent 75%)',
-                }}
-              />
-              <div className="relative z-10">
-                <p className="text-xs text-slate-400 mb-2">
-                  Continuous Context
-                </p>
-                <h3 className="font-display text-xl sm:text-2xl font-medium text-slate-100 mb-3">
-                  Real-Time Messaging Synced with Live Voice Calls
-                </h3>
-                <p className="text-sm leading-relaxed text-slate-300 max-w-xl">
-                  Write quietly in StillMind’s built-in chat whenever people are
-                  around, or switch to a live voice call when speaking feels
-                  easier. Both share one living conversation thread—your
-                  companion remembers what you texted the moment you call, and
-                  what you spoke the moment you return to chat.
-                </p>
-              </div>
-            </article>
+          <div className="flex lg:grid lg:grid-cols-12 gap-5 overflow-x-auto lg:overflow-visible snap-x snap-mandatory no-scrollbar pb-2">
+            {FEATURE_CARDS.map((card) => (
+              <article
+                key={card.title}
+                className={`snap-start shrink-0 w-[88%] sm:w-[68%] lg:w-auto ${card.spanClass} rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/85 p-6 sm:p-8 flex flex-col justify-between shadow-xs dark:shadow-none transition-colors`}
+              >
+                <div>
+                  <p className="text-xs font-medium text-teal-700 dark:text-[#5EEAD4] mb-2 flex items-center gap-1.5">
+                    {card.hasGlobe && <Globe2 className="w-3.5 h-3.5" />}
+                    <span>{card.kicker}</span>
+                  </p>
+                  <h3 className="font-display text-xl sm:text-2xl font-medium text-slate-900 dark:text-slate-100 mb-3 leading-snug">
+                    {card.title}
+                  </h3>
+                  <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300 max-w-xl">
+                    {card.description}
+                  </p>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
 
-            <article
-              onPointerMove={handleCardPointerMove}
-              className="group relative overflow-hidden lg:col-span-5 rounded-2xl border border-slate-800/90 hover:border-[#5EEAD4]/50 bg-[#101626]/80 p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
-            >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-                style={{
-                  background:
-                    'radial-gradient(320px circle at var(--card-x, 50%) var(--card-y, 50%), rgba(94,234,212,0.14) 0%, rgba(167,139,250,0.06) 45%, transparent 75%)',
-                }}
-              />
-              <div className="relative z-10">
-                <p className="text-xs text-slate-400 mb-2">
-                  Personalized Comfort
-                </p>
-                <h3 className="font-display text-xl sm:text-2xl font-medium text-slate-100 mb-3">
-                  Choose Female or Male Voice &amp; AI Nickname
-                </h3>
-                <p className="text-sm leading-relaxed text-slate-300">
-                  Pick the voice that feels safest for you, give your companion
-                  a familiar nickname, and keep your own name pseudonymous so
-                  your emotional space stays private.
-                </p>
-              </div>
-            </article>
+        {/* Live Available & Recommended Human Therapists Section */}
+        <section
+          id="therapists"
+          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-14 sm:py-18 border-t border-slate-200 dark:border-slate-800/70"
+        >
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] mb-2">
+                Licensed Human Care
+              </p>
+              <h2 className="font-display text-2xl sm:text-4xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+                Connect with recommended &amp; available therapists over video or
+                voice
+              </h2>
+              <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300 mt-3">
+                Connect directly on a private video or voice call with verified
+                practitioners who are online right now. Under StillMind Terms &amp;
+                Conditions, your saved AI reflection memory is shared
+                automatically so you never have to repeat yourself.
+              </p>
+            </div>
 
-            <article
-              onPointerMove={handleCardPointerMove}
-              className="group relative overflow-hidden lg:col-span-5 rounded-2xl border border-slate-800/90 hover:border-[#5EEAD4]/50 bg-[#101626]/80 p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
+            <button
+              type="button"
+              onClick={onConnectTherapists}
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#0B0F19] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start md:self-auto"
             >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-                style={{
-                  background:
-                    'radial-gradient(320px circle at var(--card-x, 50%) var(--card-y, 50%), rgba(94,234,212,0.14) 0%, rgba(167,139,250,0.06) 45%, transparent 75%)',
-                }}
-              />
-              <div className="relative z-10">
-                <p className="text-xs text-slate-400 mb-2 flex items-center gap-1.5">
-                  <Globe2 className="w-3.5 h-3.5 text-[#5EEAD4]" />
-                  <span>Global &amp; Regional Fluency</span>
-                </p>
-                <h3 className="font-display text-xl sm:text-2xl font-medium text-slate-100 mb-3">
-                  All Regional Languages Worldwide, Matched to Your Tone
-                </h3>
-                <p className="text-sm leading-relaxed text-slate-300">
-                  Express yourself in any regional language or dialect across the
-                  world—from Hindi, Tamil, Bengali, and Marathi to Spanish,
-                  Arabic, or English. StillMind waits patiently through pauses
-                  and mirrors your formality and emotional pace.
-                </p>
-              </div>
-            </article>
+              <Video className="w-4 h-4" />
+              <span>Find Available Therapists</span>
+            </button>
+          </div>
 
-            <article
-              onPointerMove={handleCardPointerMove}
-              className="group relative overflow-hidden lg:col-span-7 rounded-2xl border border-slate-800/90 hover:border-[#A78BFA]/50 bg-[#101626]/80 p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
-            >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-                style={{
-                  background:
-                    'radial-gradient(360px circle at var(--card-x, 50%) var(--card-y, 50%), rgba(167,139,250,0.14) 0%, rgba(94,234,212,0.06) 45%, transparent 75%)',
-                }}
-              />
-              <div className="relative z-10">
-                <p className="text-xs text-slate-400 mb-2">
-                  Memory &amp; Ownership
-                </p>
-                <h3 className="font-display text-xl sm:text-2xl font-medium text-slate-100 mb-3">
-                  Dedicated Memory Sidebar &amp; Separate Account Profile
-                </h3>
-                <p className="text-sm leading-relaxed text-slate-300 max-w-xl">
-                  Review post-call mood reflections, search past moments by
-                  feeling, or download clean PDF summaries in your collapsible
-                  Memory sidebar—while keeping your pseudonym, gender, region,
-                  and voice preferences organized inside Account.
+          {loadingTherapists ? (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/75 p-8 text-center text-sm text-slate-600 dark:text-slate-400">
+              Checking live therapist availability...
+            </div>
+          ) : availableTherapists.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/75 p-7 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6 shadow-xs dark:shadow-none">
+              <div className="space-y-2 max-w-xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-200">
+                  <Stethoscope className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+                  <span>No certified freelance therapists are online yet</span>
+                </div>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  StillMind never shows synthetic or placeholder doctors. Every
+                  listed therapist applies with verified RCI/board licensing or
+                  supervised clinical credentials and toggles live availability.
                 </p>
               </div>
-            </article>
+              <a
+                href="/apply-therapist"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenApplyTherapistPage();
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-teal-600/45 dark:border-[#5EEAD4]/50 bg-teal-50/70 dark:bg-[#121827] hover:bg-teal-100/70 dark:hover:bg-[#172033] text-xs font-semibold text-teal-800 dark:text-[#5EEAD4] transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Apply as First Therapist</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          ) : (
+            <div className="flex md:grid md:grid-cols-2 gap-5 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar pb-2">
+              {availableTherapists.map((t) => (
+                <article
+                  key={t.id}
+                  className="snap-start shrink-0 w-[88%] md:w-auto rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/80 p-6 flex flex-col justify-between gap-4 shadow-xs dark:shadow-none"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                          {t.fullName}
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                          {PRACTICE_TYPE_LABELS[t.practiceType]} ·{' '}
+                          {t.qualification}
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] shrink-0">
+                        Available now
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-mono text-[11px] text-teal-700 dark:text-[#5EEAD4]">
+                        {t.licenseNumber}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">
+                        {t.yearsExperience} yrs exp
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{t.languages.slice(0, 3).join(', ')}</span>
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-2">
+                      {t.bio}
+                    </p>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-3">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 flex items-center gap-3">
+                      {t.supportsVideo && (
+                        <span className="inline-flex items-center gap-1">
+                          <Video className="w-3.5 h-3.5 text-violet-700 dark:text-[#A78BFA]" />
+                          <span>Video</span>
+                        </span>
+                      )}
+                      {t.supportsVoice && (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
+                          <span>Voice</span>
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onConnectTherapists}
+                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#0B0F19] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Connect Now
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Dedicated Callout Linking to Separate Freelance Therapist Portal Page */}
+        <section
+          id="for-therapists"
+          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-14 sm:py-18 border-t border-slate-200 dark:border-slate-800/70"
+        >
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/80 p-7 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8 shadow-xs dark:shadow-none">
+            <div className="max-w-2xl space-y-3">
+              <p className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4]">
+                For Therapists &amp; Counselors
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+                Independent practice with verified licensing &amp; client care continuity
+              </h2>
+              <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+                Licensed clinical psychologists and supervised counselors can
+                apply on our dedicated practitioner page, verify registration
+                credentials, accept ethical &amp; confidentiality terms, and
+                connect with clients over live video or voice calls.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
+              <a
+                href="/apply-therapist"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenApplyTherapistPage();
+                }}
+                className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-[#5EEAD4] dark:hover:bg-[#82F0DF] text-white dark:text-[#0B0F19] font-semibold text-sm transition-colors whitespace-nowrap"
+              >
+                <Stethoscope className="w-4 h-4" />
+                <span>Apply as Freelance Therapist</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+              <a
+                href="/therapist-desk"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenTherapistDesk();
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700/80 bg-slate-50 dark:bg-[#121827] hover:bg-slate-100 dark:hover:bg-[#172033] text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap"
+              >
+                <span>
+                  {hasTherapistProfile
+                    ? 'Open Your Therapist Desk'
+                    : 'Practitioner Desk Login'}
+                </span>
+              </a>
+            </div>
           </div>
         </section>
 
         {/* Honest Boundaries & Crisis Care Section */}
         <section
           id="boundaries"
-          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-16 sm:py-20 border-t border-slate-800/70"
+          className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-14 sm:py-18 border-t border-slate-200 dark:border-slate-800/70"
         >
-          <div
-            onPointerMove={handleCardPointerMove}
-            className="group relative overflow-hidden rounded-2xl border border-slate-800/90 hover:border-[#5EEAD4]/40 bg-[#101626]/75 p-7 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8 transition-colors duration-300"
-          >
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500"
-              style={{
-                background:
-                  'radial-gradient(420px circle at var(--card-x, 50%) var(--card-y, 50%), rgba(94,234,212,0.1) 0%, rgba(167,139,250,0.05) 45%, transparent 75%)',
-              }}
-            />
-            <div className="relative z-10 max-w-2xl space-y-3">
-              <div className="inline-flex items-center gap-2 text-xs font-medium text-[#5EEAD4]">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#101626]/75 p-7 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8 shadow-xs dark:shadow-none">
+            <div className="max-w-2xl space-y-3">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-[#5EEAD4]">
                 <ShieldCheck className="w-4 h-4" />
                 <span>Clear Boundaries &amp; Safety</span>
               </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-medium text-slate-100 tracking-tight text-balance">
-                We are not replacing a human therapist
+              <h2 className="font-display text-2xl sm:text-3xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+                AI reflection beside you — human therapists when you want them
               </h2>
-              <p className="text-sm leading-relaxed text-slate-300">
-                StillMind is an AI emotional support companion designed for
-                reflective listening—not a licensed therapist, psychologist, or
-                medical provider. It cannot diagnose conditions or prescribe
-                medication. If you are in urgent distress, please connect with a
-                human crisis helpline right away (Vandrevala Foundation +91 9999
-                666 555 · Kiran 1800-599-0019 · Tele-MANAS 14416).
+              <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+                StillMind’s AI companion is built for everyday reflective
+                listening and cannot diagnose or prescribe medication. Whenever
+                you choose to connect with a certified freelance therapist on
+                this platform, your saved reflection memory is shared
+                automatically for continuity. In urgent distress, contact a
+                crisis helpline immediately (Vandrevala Foundation +91 9999 666
+                555 · Kiran 1800-599-0019 · Tele-MANAS 14416).
               </p>
             </div>
 
-            <div className="relative z-10 flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
+            <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
               <button
                 type="button"
                 disabled={signingIn}
                 onClick={handleGoogleSignIn}
-                className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] text-[#0B0F19] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#0B0F19] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
               >
                 <LogIn className="w-4 h-4" />
                 <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
               </button>
               <button
                 type="button"
-                onClick={onContinueAsGuest}
-                className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl border border-slate-700/80 hover:bg-slate-800/70 text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => onOpenEmailAuth('signin')}
+                className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl border border-slate-300 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
               >
-                <span>Start as Guest</span>
+                <span>Login with Password</span>
               </button>
             </div>
           </div>
@@ -575,21 +779,34 @@ export function HomePage({
       </main>
 
       {/* Quiet Footer */}
-      <footer className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 py-8 border-t border-slate-800/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-400">
+      <footer className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 py-8 border-t border-slate-200 dark:border-slate-800/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
         <StillMindLogo size="sm" />
         <div className="flex flex-wrap items-center gap-6">
-          <a href="#how-it-works" className="hover:text-slate-200 transition-colors">
+          <a href="#untangling-thoughts" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
+            Clarity &amp; Care
+          </a>
+          <a href="#how-it-works" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
             How It Works
           </a>
-          <a href="#features" className="hover:text-slate-200 transition-colors">
+          <a href="#features" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
             Features
           </a>
-          <a href="#boundaries" className="hover:text-slate-200 transition-colors">
-            Boundaries
+          <a href="#therapists" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors">
+            Therapists
+          </a>
+          <a
+            href="/apply-therapist"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenApplyTherapistPage();
+            }}
+            className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+          >
+            Apply as Therapist
           </a>
         </div>
         <p className="text-slate-500">
-          Pseudonymous AI emotional support · All regional languages
+          Pseudonymous AI companion &amp; verified freelance therapists
         </p>
       </footer>
     </div>

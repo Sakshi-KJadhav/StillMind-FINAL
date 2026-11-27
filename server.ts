@@ -15,6 +15,7 @@ import {
   createPasswordUser,
   findUserByEmail,
   normalizeEmail,
+  setUserReflectionConsent,
   updateUserPassword,
 } from './src/db/users.ts';
 import {
@@ -32,10 +33,12 @@ import {
   MAX_OTP_ATTEMPTS,
   OTP_TTL_SECONDS,
   sendOtpEmail,
+  signRoomClientToken,
   signSessionToken,
   validatePasswordStrength,
   verifyOtpHash,
   verifyPassword,
+  verifyRoomClientToken,
 } from './src/server/authCrypto.ts';
 import {
   deleteAllUserSessions,
@@ -54,6 +57,17 @@ import {
   listUserChatThreads,
   parseDbThreadId,
 } from './src/db/messages.ts';
+import {
+  applyAsFreelanceTherapist,
+  createTherapistConnection,
+  endTherapistConnection,
+  findTherapistForActor,
+  getConnectionByRoomCode,
+  getIncomingConnectionsForTherapist,
+  getRecommendedTherapists,
+  markConnectionActive,
+  updateTherapistAvailability,
+} from './src/db/therapists.ts';
 import type { TranscriptEntry } from './src/db/schema.ts';
 import {
   type AuthRequest,
@@ -74,6 +88,7 @@ import {
   sanitizeConversationHistory,
   type ConversationMessage,
 } from './src/shared/conversation.ts';
+import type { PracticeType, TherapistCallMode } from './src/shared/therapists.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -777,7 +792,7 @@ app.post('/api/messages/sync', requireAuth, async (req: AuthRequest, res) => {
 });
 
 // Synced StillMind text chat endpoint sharing context with voice calls
-app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
+app.post('/api/chat', requireAuth, async (req: AuthRequest, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
       return res.status(500).json({
@@ -930,16 +945,652 @@ app.delete('/api/sessions/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Save authenticated user's consent for automatic reflection memory sharing with therapists
+app.post('/api/users/reflection-consent', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const accepted = Boolean(req.body?.accepted);
+    const updated = await setUserReflectionConsent(req.dbUser!.id, accepted);
+    res.json({ reflectionShareConsent: Boolean(updated?.reflectionShareConsent) });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to save consent.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// Apply as a freelance therapist & validate licensing/certification credentials
+app.post('/api/therapists/apply', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const fullName =
+      typeof req.body?.fullName === 'string'
+        ? req.body.fullName.trim().slice(0, 80)
+        : '';
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const practiceType: PracticeType =
+      req.body?.practiceType === 'clinical_psychologist' ||
+      req.body?.practiceType === 'counseling_psychologist' ||
+      req.body?.practiceType === 'wellness_therapist'
+        ? req.body.practiceType
+        : 'counseling_psychologist';
+    const qualification =
+      typeof req.body?.qualification === 'string'
+        ? req.body.qualification.trim().slice(0, 120)
+        : '';
+    const licenseBody =
+      typeof req.body?.licenseBody === 'string'
+        ? req.body.licenseBody.trim().slice(0, 120)
+        : '';
+    const licenseNumber =
+      typeof req.body?.licenseNumber === 'string'
+        ? req.body.licenseNumber.trim().slice(0, 60)
+        : '';
+    const yearsExperience = Math.max(
+      0,
+      Math.min(60, Math.round(Number(req.body?.yearsExperience) || 0))
+    );
+    const supervisedHours = Math.max(
+      0,
+      Math.min(20000, Math.round(Number(req.body?.supervisedHours) || 0))
+    );
+    const specializations = Array.isArray(req.body?.specializations)
+      ? req.body.specializations
+          .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s: string) => s.trim().slice(0, 80))
+          .slice(0, 8)
+      : [];
+    const languages = Array.isArray(req.body?.languages)
+      ? req.body.languages
+          .filter((l: unknown): l is string => typeof l === 'string' && l.trim().length > 0)
+          .map((l: string) => l.trim().slice(0, 40))
+          .slice(0, 10)
+      : [];
+    const region =
+      typeof req.body?.region === 'string'
+        ? req.body.region.trim().slice(0, 80)
+        : '';
+    const bio =
+      typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 600) : '';
+    const sessionFeeInr = Math.max(
+      0,
+      Math.min(25000, Math.round(Number(req.body?.sessionFeeInr) || 0))
+    );
+    const offersDiscoveryCall = req.body?.offersDiscoveryCall !== false;
+    const isAvailableNow = req.body?.isAvailableNow !== false;
+    const supportsVideo = req.body?.supportsVideo !== false;
+    const supportsVoice = req.body?.supportsVoice !== false;
+    const termsAccepted = Boolean(req.body?.termsAccepted);
+
+    if (!fullName || fullName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your full professional name.' });
+    }
+    if (!isValidEmail(rawEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid professional email.' });
+    }
+    if (!qualification) {
+      return res.status(400).json({ error: 'Please enter your degree or qualification.' });
+    }
+    if (!licenseBody || !licenseNumber) {
+      return res.status(400).json({
+        error: 'Please enter your licensing body and registration / certificate ID.',
+      });
+    }
+    if (specializations.length === 0) {
+      return res.status(400).json({ error: 'Select at least one specialization.' });
+    }
+    if (languages.length === 0) {
+      return res.status(400).json({ error: 'Select at least one spoken language.' });
+    }
+    if (!region) {
+      return res.status(400).json({ error: 'Please enter your region or time zone.' });
+    }
+    if (!bio || bio.length < 15) {
+      return res.status(400).json({
+        error: 'Please add a short professional introduction (at least 15 characters).',
+      });
+    }
+    if (!supportsVideo && !supportsVoice) {
+      return res.status(400).json({
+        error: 'Please enable at least Video or Voice calls so clients can connect.',
+      });
+    }
+    if (!termsAccepted) {
+      return res.status(400).json({
+        error:
+          'You must accept the Therapist Clinical Ethics, Confidentiality & Licensing Terms.',
+      });
+    }
+
+    if (req.dbUser) {
+      return res.status(403).json({
+        error:
+          'User accounts cannot apply as therapists. Please apply on the dedicated Freelance Therapist portal without signing in as a client.',
+      });
+    }
+
+    const result = await applyAsFreelanceTherapist({
+      userId: null,
+      fullName,
+      email: rawEmail,
+      practiceType,
+      qualification,
+      licenseBody,
+      licenseNumber,
+      yearsExperience,
+      supervisedHours,
+      specializations,
+      languages,
+      region,
+      bio,
+      sessionFeeInr,
+      offersDiscoveryCall,
+      isAvailableNow,
+      supportsVideo,
+      supportsVoice,
+      termsAccepted,
+    });
+
+    return res.json(result);
+  } catch (error: unknown) {
+    console.error('Error applying as therapist:', error);
+    return res.status(500).json({
+      error: 'Unable to submit therapist application right now. Please try again.',
+    });
+  }
+});
+
+// Get the authenticated or token-verified therapist's own profile
+app.get('/api/therapists/me', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const therapistToken =
+      typeof req.headers['x-therapist-token'] === 'string'
+        ? req.headers['x-therapist-token']
+        : null;
+    const therapist = await findTherapistForActor({
+      userId: req.dbUser?.id ?? null,
+      email: req.dbUser?.email ?? null,
+      therapistToken,
+    });
+    res.json({ therapist });
+  } catch (error: unknown) {
+    console.error('Error loading therapist profile:', error);
+    res.status(500).json({ error: 'Failed to load therapist profile.' });
+  }
+});
+
+// Toggle therapist online availability or call modes
+app.patch('/api/therapists/me/availability', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const therapistToken =
+      typeof req.headers['x-therapist-token'] === 'string'
+        ? req.headers['x-therapist-token']
+        : null;
+    const actor = await findTherapistForActor({
+      userId: req.dbUser?.id ?? null,
+      email: req.dbUser?.email ?? null,
+      therapistToken,
+    });
+    if (!actor) {
+      return res.status(401).json({ error: 'Therapist authorization required.' });
+    }
+    const updated = await updateTherapistAvailability({
+      therapistId: actor.id,
+      isAvailableNow:
+        typeof req.body?.isAvailableNow === 'boolean'
+          ? req.body.isAvailableNow
+          : undefined,
+      supportsVideo:
+        typeof req.body?.supportsVideo === 'boolean'
+          ? req.body.supportsVideo
+          : undefined,
+      supportsVoice:
+        typeof req.body?.supportsVoice === 'boolean'
+          ? req.body.supportsVoice
+          : undefined,
+    });
+    res.json({ therapist: updated });
+  } catch (error: unknown) {
+    console.error('Error updating availability:', error);
+    res.status(500).json({ error: 'Failed to update availability.' });
+  }
+});
+
+// Get incoming client video/voice calls for the authenticated therapist
+app.get('/api/therapists/me/incoming', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const therapistToken =
+      typeof req.headers['x-therapist-token'] === 'string'
+        ? req.headers['x-therapist-token']
+        : null;
+    const actor = await findTherapistForActor({
+      userId: req.dbUser?.id ?? null,
+      email: req.dbUser?.email ?? null,
+      therapistToken,
+    });
+    if (!actor) {
+      return res.status(401).json({ error: 'Therapist authorization required.' });
+    }
+    const connections = await getIncomingConnectionsForTherapist(actor.id);
+    res.json({ connections });
+  } catch (error: unknown) {
+    console.error('Error loading incoming therapist calls:', error);
+    res.status(500).json({ error: 'Failed to load incoming calls.' });
+  }
+});
+
+// Recommended & available certified freelance therapists (GET + POST)
+app.get('/api/therapists/recommended', async (req, res) => {
+  try {
+    const availableOnly = req.query?.availableOnly === 'true';
+    const callMode: TherapistCallMode | null =
+      req.query?.callMode === 'video' || req.query?.callMode === 'voice'
+        ? req.query.callMode
+        : null;
+    const language =
+      typeof req.query?.language === 'string' ? req.query.language : null;
+    const specialization =
+      typeof req.query?.specialization === 'string'
+        ? req.query.specialization
+        : null;
+
+    const list = await getRecommendedTherapists({
+      availableOnly,
+      callMode,
+      language,
+      specialization,
+    });
+    res.json({ therapists: list });
+  } catch (error: unknown) {
+    console.error('Error listing therapists:', error);
+    res.status(500).json({ error: 'Failed to load recommended therapists.' });
+  }
+});
+
+app.post('/api/therapists/recommended', async (req, res) => {
+  try {
+    const preScreening = sanitizePreScreeningProfile(req.body?.preScreening);
+    const availableOnly = Boolean(req.body?.availableOnly);
+    const callMode: TherapistCallMode | null =
+      req.body?.callMode === 'video' || req.body?.callMode === 'voice'
+        ? req.body.callMode
+        : null;
+    const language =
+      typeof req.body?.language === 'string' ? req.body.language : null;
+    const specialization =
+      typeof req.body?.specialization === 'string'
+        ? req.body.specialization
+        : null;
+
+    const list = await getRecommendedTherapists({
+      preScreening,
+      availableOnly,
+      callMode,
+      language,
+      specialization,
+    });
+    res.json({ therapists: list });
+  } catch (error: unknown) {
+    console.error('Error recommending therapists:', error);
+    res.status(500).json({ error: 'Failed to load recommended therapists.' });
+  }
+});
+
 const server = http.createServer(app);
 
-// WebSocket bridge for Gemini Multimodal Live API
-const wss = new WebSocketServer({ server, path: '/ws/live' });
+// WebSocket servers routed explicitly by URL path so /ws/live and /ws/therapist-call never collide
+const wss = new WebSocketServer({ noServer: true });
+const therapistWss = new WebSocketServer({ noServer: true });
+
+const therapistDeskSockets = new Map<number, Set<WebSocket>>();
+const callRooms = new Map<string, { client?: WebSocket; therapist?: WebSocket }>();
 
 function sendWsJson(ws: WebSocket, payload: Record<string, unknown>) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
 }
+
+function notifyTherapistIncomingCall(therapistId: number, connection: unknown) {
+  const sockets = therapistDeskSockets.get(therapistId);
+  if (!sockets) return;
+  for (const sock of sockets) {
+    sendWsJson(sock, { type: 'incoming_call', connection });
+  }
+}
+
+// Create a live 1-to-1 video/voice therapist session & automatically share reflection memory
+app.post('/api/therapist-connections', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const therapistId = Number(req.body?.therapistId);
+    if (!Number.isInteger(therapistId) || therapistId <= 0) {
+      return res.status(400).json({ error: 'Valid therapist selection is required.' });
+    }
+    const callMode: TherapistCallMode =
+      req.body?.callMode === 'voice' ? 'voice' : 'video';
+    const preScreening = sanitizePreScreeningProfile(req.body?.preScreening);
+    const clientAlias =
+      typeof req.body?.clientAlias === 'string' && req.body.clientAlias.trim()
+        ? req.body.clientAlias.trim().slice(0, 60)
+        : preScreening?.preferredName || 'Guest';
+    const clientReflectionConsent = Boolean(req.body?.clientReflectionConsent);
+
+    if (req.dbUser && clientReflectionConsent) {
+      await setUserReflectionConsent(req.dbUser.id, true);
+    }
+
+    const created = await createTherapistConnection({
+      therapistId,
+      clientUserId: req.dbUser?.id ?? null,
+      clientAlias,
+      callMode,
+      clientReflectionConsent,
+      preScreening,
+    });
+
+    if ('error' in created) {
+      return res.status(created.status).json({ error: created.error });
+    }
+
+    const clientRoomToken = signRoomClientToken(created.roomCode);
+    notifyTherapistIncomingCall(created.therapistId, created);
+
+    return res.json({
+      connection: created,
+      clientRoomToken,
+    });
+  } catch (error: unknown) {
+    console.error('Error creating therapist connection:', error);
+    return res.status(500).json({ error: 'Unable to connect to therapist right now.' });
+  }
+});
+
+// Get room connection details (authorized client or matched therapist only)
+app.get('/api/therapist-connections/:roomCode', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const roomCode = typeof req.params.roomCode === 'string' ? req.params.roomCode.trim() : '';
+    const conn = await getConnectionByRoomCode(roomCode);
+    if (!conn) {
+      return res.status(404).json({ error: 'Call session not found.' });
+    }
+
+    const therapistToken =
+      typeof req.headers['x-therapist-token'] === 'string'
+        ? req.headers['x-therapist-token']
+        : null;
+    const clientRoomToken =
+      typeof req.headers['x-room-client-token'] === 'string'
+        ? req.headers['x-room-client-token']
+        : null;
+
+    const therapistActor = await findTherapistForActor({
+      userId: req.dbUser?.id ?? null,
+      email: req.dbUser?.email ?? null,
+      therapistToken,
+    });
+
+    const isMatchedTherapist = therapistActor?.id === conn.therapistId;
+    const isMatchedClient =
+      verifyRoomClientToken(roomCode, clientRoomToken);
+
+    if (!isMatchedTherapist && !isMatchedClient) {
+      return res.status(403).json({ error: 'Not authorized for this call session.' });
+    }
+
+    return res.json({ connection: conn });
+  } catch (error: unknown) {
+    console.error('Error loading therapist connection:', error);
+    return res.status(500).json({ error: 'Failed to load call session.' });
+  }
+});
+
+// End a therapist video/voice connection
+app.post('/api/therapist-connections/:roomCode/end', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const roomCode = typeof req.params.roomCode === 'string' ? req.params.roomCode.trim() : '';
+    const conn = await getConnectionByRoomCode(roomCode);
+    if (!conn) {
+      return res.status(404).json({ error: 'Call session not found.' });
+    }
+
+    const therapistToken =
+      typeof req.headers['x-therapist-token'] === 'string'
+        ? req.headers['x-therapist-token']
+        : null;
+    const clientRoomToken =
+      typeof req.headers['x-room-client-token'] === 'string'
+        ? req.headers['x-room-client-token']
+        : null;
+    const therapistActor = await findTherapistForActor({
+      userId: req.dbUser?.id ?? null,
+      email: req.dbUser?.email ?? null,
+      therapistToken,
+    });
+
+    const isMatchedTherapist = therapistActor?.id === conn.therapistId;
+    const isMatchedClient = verifyRoomClientToken(roomCode, clientRoomToken);
+
+    if (!isMatchedTherapist && !isMatchedClient) {
+      return res.status(403).json({ error: 'Not authorized to end this call session.' });
+    }
+
+    const durationSeconds =
+      typeof req.body?.durationSeconds === 'number' ? req.body.durationSeconds : undefined;
+    await endTherapistConnection(roomCode, durationSeconds);
+
+    const room = callRooms.get(roomCode);
+    if (room) {
+      if (room.client) sendWsJson(room.client, { type: 'call_ended', roomCode });
+      if (room.therapist) sendWsJson(room.therapist, { type: 'call_ended', roomCode });
+      callRooms.delete(roomCode);
+    }
+
+    return res.json({ ended: true });
+  } catch (error: unknown) {
+    console.error('Error ending therapist connection:', error);
+    return res.status(500).json({ error: 'Failed to end call session.' });
+  }
+});
+
+therapistWss.on('connection', (ws) => {
+  let registeredTherapistId: number | null = null;
+  let joinedRoomCode: string | null = null;
+  let joinedRole: 'client' | 'therapist' | null = null;
+
+  const cleanupSocket = () => {
+    if (registeredTherapistId !== null) {
+      const set = therapistDeskSockets.get(registeredTherapistId);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) {
+          therapistDeskSockets.delete(registeredTherapistId);
+        }
+      }
+      registeredTherapistId = null;
+    }
+
+    if (joinedRoomCode && joinedRole) {
+      const room = callRooms.get(joinedRoomCode);
+      if (room && room[joinedRole] === ws) {
+        delete room[joinedRole];
+        const other = joinedRole === 'client' ? room.therapist : room.client;
+        if (other) {
+          sendWsJson(other, { type: 'peer_left', peerRole: joinedRole });
+        }
+        if (!room.client && !room.therapist) {
+          callRooms.delete(joinedRoomCode);
+        }
+      }
+      joinedRoomCode = null;
+      joinedRole = null;
+    }
+  };
+
+  ws.on('close', cleanupSocket);
+  ws.on('error', cleanupSocket);
+
+  ws.on('message', async (raw) => {
+    let msg: {
+      type?: string;
+      roomCode?: string;
+      role?: 'client' | 'therapist';
+      idToken?: string;
+      therapistToken?: string;
+      clientRoomToken?: string;
+      payload?: unknown;
+      durationSeconds?: number;
+    };
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'therapist_listen') {
+      try {
+        let userId: number | null = null;
+        let email: string | null = null;
+        if (typeof msg.idToken === 'string' && msg.idToken.length > 0) {
+          const verified = await verifyBearerToken(msg.idToken);
+          if (verified) {
+            userId = verified.dbUser.id;
+            email = verified.dbUser.email;
+          }
+        }
+        const actor = await findTherapistForActor({
+          userId,
+          email,
+          therapistToken:
+            typeof msg.therapistToken === 'string' ? msg.therapistToken : null,
+        });
+        if (!actor) {
+          sendWsJson(ws, { type: 'error', message: 'Therapist authorization required.' });
+          return;
+        }
+        registeredTherapistId = actor.id;
+        const existingSet = therapistDeskSockets.get(actor.id) ?? new Set<WebSocket>();
+        existingSet.add(ws);
+        therapistDeskSockets.set(actor.id, existingSet);
+
+        const incoming = await getIncomingConnectionsForTherapist(actor.id);
+        sendWsJson(ws, { type: 'incoming_snapshot', connections: incoming });
+      } catch (err) {
+        console.warn('Therapist desk WS listen failed:', err);
+      }
+      return;
+    }
+
+    if (msg.type === 'join') {
+      const roomCode = typeof msg.roomCode === 'string' ? msg.roomCode.trim() : '';
+      const role = msg.role === 'therapist' ? 'therapist' : 'client';
+      if (!roomCode) {
+        sendWsJson(ws, { type: 'error', message: 'Missing call room code.' });
+        return;
+      }
+
+      const conn = await getConnectionByRoomCode(roomCode);
+      if (!conn || conn.status === 'ended') {
+        sendWsJson(ws, { type: 'error', message: 'This call session has ended.' });
+        return;
+      }
+
+      let authorized = false;
+      if (role === 'therapist') {
+        let userId: number | null = null;
+        let email: string | null = null;
+        if (typeof msg.idToken === 'string' && msg.idToken.length > 0) {
+          const verified = await verifyBearerToken(msg.idToken);
+          if (verified) {
+            userId = verified.dbUser.id;
+            email = verified.dbUser.email;
+          }
+        }
+        const actor = await findTherapistForActor({
+          userId,
+          email,
+          therapistToken:
+            typeof msg.therapistToken === 'string' ? msg.therapistToken : null,
+        });
+        authorized = actor?.id === conn.therapistId;
+      } else {
+        authorized = verifyRoomClientToken(
+          roomCode,
+          typeof msg.clientRoomToken === 'string' ? msg.clientRoomToken : null
+        );
+      }
+
+      if (!authorized) {
+        sendWsJson(ws, { type: 'error', message: 'Unauthorized for this call room.' });
+        return;
+      }
+
+      const room = callRooms.get(roomCode) ?? {};
+      room[role] = ws;
+      callRooms.set(roomCode, room);
+      joinedRoomCode = roomCode;
+      joinedRole = role;
+
+      const otherRole = role === 'client' ? 'therapist' : 'client';
+      const otherSocket = room[otherRole];
+
+      sendWsJson(ws, {
+        type: 'joined',
+        roomCode,
+        role,
+        peerPresent: Boolean(otherSocket && otherSocket.readyState === WebSocket.OPEN),
+      });
+
+      if (otherSocket && otherSocket.readyState === WebSocket.OPEN) {
+        await markConnectionActive(roomCode);
+        sendWsJson(otherSocket, { type: 'peer_joined', peerRole: role });
+      }
+      return;
+    }
+
+    if (msg.type === 'signal' && joinedRoomCode && joinedRole && msg.payload) {
+      const room = callRooms.get(joinedRoomCode);
+      if (!room) return;
+      const target = joinedRole === 'client' ? room.therapist : room.client;
+      if (target && target.readyState === WebSocket.OPEN) {
+        sendWsJson(target, {
+          type: 'signal',
+          from: joinedRole,
+          payload: msg.payload,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'end_call' && joinedRoomCode) {
+      const roomCode = joinedRoomCode;
+      await endTherapistConnection(roomCode, msg.durationSeconds);
+      const room = callRooms.get(roomCode);
+      if (room) {
+        if (room.client) sendWsJson(room.client, { type: 'call_ended', roomCode });
+        if (room.therapist) sendWsJson(room.therapist, { type: 'call_ended', roomCode });
+        callRooms.delete(roomCode);
+      }
+    }
+  });
+});
+
+server.on('upgrade', (request, socket, head) => {
+  try {
+    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws/live') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+      return;
+    }
+    if (pathname === '/ws/therapist-call') {
+      therapistWss.handleUpgrade(request, socket, head, (ws) => {
+        therapistWss.emit('connection', ws, request);
+      });
+      return;
+    }
+    socket.destroy();
+  } catch {
+    socket.destroy();
+  }
+});
 
 wss.on('connection', (clientWs) => {
   let liveSession: Session | null = null;

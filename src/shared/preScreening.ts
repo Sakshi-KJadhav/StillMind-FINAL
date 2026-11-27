@@ -20,6 +20,7 @@ export interface PreScreeningProfile {
   mindsetLabel: string;
   mindsetTotal: number;
   supportPreference: SupportPreference;
+  reflectionShareConsent?: boolean;
   completedAt: string;
 }
 
@@ -232,6 +233,7 @@ export function sanitizePreScreeningProfile(
     mindsetLabel: evaluated.label,
     mindsetTotal: evaluated.total,
     supportPreference,
+    reflectionShareConsent: Boolean(obj.reflectionShareConsent),
     completedAt:
       typeof obj.completedAt === 'string' && obj.completedAt.length <= 40
         ? obj.completedAt

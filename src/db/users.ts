@@ -130,3 +130,19 @@ export async function updateUserPassword(userId: number, passwordHash: string) {
 
   return updated ?? null;
 }
+
+export async function setUserReflectionConsent(userId: number, accepted: boolean) {
+  const [updated] = await db
+    .update(users)
+    .set({
+      reflectionShareConsent: accepted,
+      reflectionShareConsentAt: accepted ? new Date() : null,
+    })
+    .where(eq(users.id, userId))
+    .returning({
+      id: users.id,
+      reflectionShareConsent: users.reflectionShareConsent,
+    });
+
+  return updated ?? null;
+}

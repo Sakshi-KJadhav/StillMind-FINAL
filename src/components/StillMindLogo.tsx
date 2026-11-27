@@ -55,23 +55,23 @@ export function StillMindLogo({
         {/* Still horizon & serene crescent reflection */}
         <path
           d="M11 21.5C13.5 18.5 16.5 17 20 17C23.5 17 26.5 18.5 29 21.5"
-          stroke="#5EEAD4"
+          stroke="#0D9488"
           strokeWidth="1.8"
           strokeLinecap="round"
         />
         <path
           d="M14 25.5H26"
-          stroke="#A78BFA"
+          stroke="#7C3AED"
           strokeWidth="1.8"
           strokeLinecap="round"
-          strokeOpacity="0.9"
+          strokeOpacity="0.95"
         />
-        <circle cx="20" cy="12.5" r="2" fill="#A78BFA" />
+        <circle cx="20" cy="12.5" r="2" fill="#7C3AED" />
       </svg>
 
       {showWordmark && (
         <span
-          className={`font-display ${textSize} font-medium tracking-tight text-slate-100 whitespace-nowrap`}
+          className={`font-display ${textSize} font-medium tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap`}
         >
           StillMind
         </span>

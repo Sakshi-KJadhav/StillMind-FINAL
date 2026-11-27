@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCheck, Phone, Send, SquarePen } from 'lucide-react';
+import {
+  CheckCheck,
+  KeyRound,
+  Lock,
+  LogIn,
+  Phone,
+  Send,
+  SquarePen,
+} from 'lucide-react';
+import type { AppAuthUser } from '../context/AuthContext';
 import type { ConversationMessage } from '../shared/conversation';
 import type { PreScreeningProfile } from '../shared/preScreening';
 
 interface ChatWorkspaceProps {
+  user: AppAuthUser | null;
   messages: ConversationMessage[];
   isSending: boolean;
   error: string | null;
@@ -12,6 +22,8 @@ interface ChatWorkspaceProps {
   onSendMessage: (text: string) => Promise<void>;
   onNewChat: () => Promise<void>;
   onSwitchToCall: () => void;
+  onSignIn: () => Promise<AppAuthUser | null>;
+  onOpenEmailAuth: (tab: 'signin' | 'signup') => void;
 }
 
 function formatMessageTime(iso: string): string {
@@ -30,6 +42,7 @@ const STARTER_PROMPTS = [
 ];
 
 export function ChatWorkspace({
+  user,
   messages,
   isSending,
   error,
@@ -38,6 +51,8 @@ export function ChatWorkspace({
   onSendMessage,
   onNewChat,
   onSwitchToCall,
+  onSignIn,
+  onOpenEmailAuth,
 }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -49,7 +64,7 @@ export function ChatWorkspace({
 
   const submitMessage = async (textToSend?: string) => {
     const cleaned = (textToSend ?? draft).trim();
-    if (!cleaned || isSending) return;
+    if (!cleaned || isSending || !user) return;
     if (!textToSend) {
       setDraft('');
       if (textareaRef.current) {
@@ -73,6 +88,57 @@ export function ChatWorkspace({
     el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
   };
 
+  if (!user) {
+    return (
+      <section
+        aria-label="Login required to access chats"
+        className="w-full max-w-2xl mx-auto flex-1 flex flex-col items-center justify-center rounded-2xl bg-white dark:bg-[#0F1524]/95 border border-slate-200 dark:border-slate-800/90 p-8 sm:p-10 text-center space-y-6 my-auto shadow-sm dark:shadow-none"
+      >
+        <div className="w-14 h-14 rounded-full bg-violet-100 dark:bg-[#151D31] border border-violet-200 dark:border-slate-800 flex items-center justify-center text-violet-700 dark:text-[#A78BFA]">
+          <Lock className="w-6 h-6" />
+        </div>
+
+        <div className="max-w-md space-y-2">
+          <h2 className="font-display text-2xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+            Log in to see your chats
+          </h2>
+          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+            Chats, conversation history, and personal context are strictly
+            protected behind your account. To view previous chats or message
+            StillMind, please log in first.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => onOpenEmailAuth('signin')}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#0B0F19] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>Login with Password</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700/80 bg-slate-50 dark:bg-[#141B2D] hover:bg-slate-100 dark:hover:bg-[#192238] text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <LogIn className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+            <span>Sign in with Google</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenEmailAuth('signup')}
+          className="text-xs text-teal-700 dark:text-[#5EEAD4] hover:text-teal-900 dark:hover:text-[#99F6E4] font-medium underline underline-offset-4 cursor-pointer"
+        >
+          New user? Create an account with Password &amp; OTP
+        </button>
+      </section>
+    );
+  }
+
   const companionName = preScreening?.companionName?.trim() || 'StillMind';
   const voiceLabel =
     preScreening?.companionVoice === 'male' ? 'Male voice' : 'Female voice';
@@ -81,10 +147,10 @@ export function ChatWorkspace({
   return (
     <section
       aria-label={`${companionName} Chat`}
-      className="w-full max-w-3xl mx-auto flex-1 flex flex-col min-h-0 rounded-2xl bg-[#0F1524]/95 border border-slate-800/90 shadow-2xl overflow-hidden"
+      className="w-full max-w-3xl mx-auto flex-1 flex flex-col min-h-0 rounded-2xl bg-white dark:bg-[#0F1524]/95 border border-slate-200 dark:border-slate-800/90 shadow-lg dark:shadow-2xl overflow-hidden"
     >
       {/* StillMind Synced Chat Header */}
-      <div className="px-5 py-3.5 border-b border-slate-800/80 bg-[#12192B] flex items-center justify-between gap-4 shrink-0">
+      <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#12192B] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <div
             className="w-10 h-10 rounded-full shrink-0 flex items-center justify-center font-display text-base font-medium text-[#0B0F19]"
@@ -96,10 +162,10 @@ export function ChatWorkspace({
             {avatarInitial}
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-slate-100 truncate">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
               {companionName}
             </h2>
-            <p className="text-xs text-slate-400 truncate">
+            <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
               {isSending
                 ? 'Typing...'
                 : isCallActive
@@ -122,9 +188,9 @@ export function ChatWorkspace({
               }
             }}
             aria-label="Start New Chat"
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-700/80 bg-[#151D31] hover:bg-[#1B253E] hover:border-slate-600 disabled:opacity-50 text-xs font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[40px] sm:min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700/80 bg-white dark:bg-[#151D31] hover:bg-slate-100 dark:hover:bg-[#1B253E] disabled:opacity-50 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <SquarePen className="w-3.5 h-3.5 text-[#5EEAD4]" />
+            <SquarePen className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
             <span>New Chat</span>
           </button>
 
@@ -132,9 +198,9 @@ export function ChatWorkspace({
             type="button"
             onClick={onSwitchToCall}
             aria-label="Switch to Voice Call"
-            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#A78BFA]/15 hover:bg-[#A78BFA]/25 border border-[#A78BFA]/35 text-xs font-semibold text-[#DDD6FE] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[40px] sm:min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-100 hover:bg-violet-200 dark:bg-[#A78BFA]/15 dark:hover:bg-[#A78BFA]/25 border border-violet-300 dark:border-[#A78BFA]/35 text-xs font-semibold text-violet-900 dark:text-[#DDD6FE] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Phone className="w-4 h-4 text-[#5EEAD4]" />
+            <Phone className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
             <span>{isCallActive ? 'Return to Call' : 'Voice Call'}</span>
           </button>
         </div>
@@ -144,22 +210,22 @@ export function ChatWorkspace({
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-3">
         {messages.length === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center max-w-md mx-auto py-8">
-            <p className="font-display text-xl text-slate-100 mb-2 text-balance">
+            <p className="font-display text-xl text-slate-900 dark:text-slate-100 mb-2 text-balance">
               {preScreening?.preferredName && preScreening.preferredName !== 'Friend'
                 ? `Hey ${preScreening.preferredName}, take your time`
                 : 'Take a quiet breath and start whenever you like'}
             </p>
-            <p className="text-sm leading-relaxed text-slate-400 mb-6">
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400 mb-6">
               Write in any regional or global language you feel at home in, or tap
               Voice Call anytime. Both stay synced so you never have to repeat yourself.
             </p>
-            <div className="w-full space-y-2">
+            <div className="w-full flex sm:flex-col gap-2 overflow-x-auto sm:overflow-visible snap-x no-scrollbar pb-1">
               {STARTER_PROMPTS.map((starter) => (
                 <button
                   key={starter}
                   type="button"
                   onClick={() => void submitMessage(starter)}
-                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#151D31] hover:bg-[#1B253E] border border-slate-800 text-xs text-slate-300 hover:text-white text-left transition-colors cursor-pointer"
+                  className="snap-start shrink-0 w-[85%] sm:w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151D31] hover:bg-slate-100 dark:hover:bg-[#1B253E] border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white text-left transition-colors cursor-pointer"
                 >
                   “{starter}”
                 </button>
@@ -174,12 +240,12 @@ export function ChatWorkspace({
                   key={item.id}
                   className="flex items-center gap-3 py-2 text-[11px] text-slate-500"
                 >
-                  <div className="flex-1 h-px bg-slate-800/80" />
+                  <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800/80" />
                   <span className="whitespace-nowrap">
                     {item.text}
                     {item.timestamp ? ` · ${formatMessageTime(item.timestamp)}` : ''}
                   </span>
-                  <div className="flex-1 h-px bg-slate-800/80" />
+                  <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800/80" />
                 </div>
               );
             }
@@ -195,16 +261,16 @@ export function ChatWorkspace({
                 <div
                   className={`max-w-[85%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl ${
                     isUser
-                      ? 'bg-[#A78BFA]/18 border border-[#A78BFA]/30 text-slate-100 rounded-br-sm'
-                      : 'bg-[#151D31] border border-slate-800/90 text-slate-200 rounded-bl-sm'
+                      ? 'bg-violet-50 dark:bg-[#A78BFA]/18 border border-violet-200 dark:border-[#A78BFA]/30 text-slate-900 dark:text-slate-100 rounded-br-sm'
+                      : 'bg-slate-100 dark:bg-[#151D31] border border-slate-200 dark:border-slate-800/90 text-slate-800 dark:text-slate-200 rounded-bl-sm'
                   }`}
                 >
-                  <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                  <p className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words">
                     {item.text}
                   </p>
                   <div
                     className={`mt-1.5 flex items-center gap-1.5 text-[11px] ${
-                      isUser ? 'justify-end text-slate-400' : 'justify-start text-slate-500'
+                      isUser ? 'justify-end text-slate-500 dark:text-slate-400' : 'justify-start text-slate-500'
                     }`}
                   >
                     {item.channel === 'call' && (
@@ -216,7 +282,7 @@ export function ChatWorkspace({
                     <span className="tabular-nums">{timeText}</span>
                     {isUser && (
                       <CheckCheck
-                        className="w-3.5 h-3.5 text-[#5EEAD4]"
+                        className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]"
                         aria-hidden="true"
                       />
                     )}
@@ -229,7 +295,7 @@ export function ChatWorkspace({
 
         {isSending && (
           <div className="flex justify-start">
-            <div className="px-4 py-3 rounded-2xl rounded-bl-sm bg-[#151D31] border border-slate-800/90 flex items-center gap-1.5">
+            <div className="px-4 py-3 rounded-2xl rounded-bl-sm bg-slate-100 dark:bg-[#151D31] border border-slate-200 dark:border-slate-800/90 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce" />
               <span
                 className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce"
@@ -250,7 +316,7 @@ export function ChatWorkspace({
       {error && (
         <div
           role="status"
-          className="mx-4 mb-2 px-3.5 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200"
+          className="mx-4 mb-2 px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-200"
         >
           {error}
         </div>
@@ -262,7 +328,7 @@ export function ChatWorkspace({
           e.preventDefault();
           void submitMessage();
         }}
-        className="px-4 py-3 border-t border-slate-800/80 bg-[#12192B] flex items-end gap-3 shrink-0"
+        className="px-4 py-3 border-t border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#12192B] flex items-end gap-3 shrink-0"
       >
         <textarea
           ref={textareaRef}
@@ -273,13 +339,13 @@ export function ChatWorkspace({
           onKeyDown={handleKeyDown}
           placeholder={`Message ${companionName} in any language...`}
           aria-label={`Message ${companionName}`}
-          className="flex-1 min-h-[44px] max-h-32 px-4 py-2.5 rounded-2xl bg-[#0B0F19] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#A78BFA]/70 resize-none leading-relaxed"
+          className="flex-1 min-h-[44px] max-h-32 px-4 py-2.5 rounded-2xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]/70 resize-none leading-relaxed"
         />
         <button
           type="submit"
           disabled={!draft.trim() || isSending}
           aria-label="Send message"
-          className="w-11 h-11 rounded-full flex items-center justify-center bg-[#A78BFA] hover:bg-[#B79CFF] disabled:opacity-40 disabled:cursor-not-allowed text-[#0B0F19] transition-colors cursor-pointer shrink-0"
+          className="w-11 h-11 rounded-full flex items-center justify-center bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] disabled:opacity-40 disabled:cursor-not-allowed text-white dark:text-[#0B0F19] transition-colors cursor-pointer shrink-0"
         >
           <Send className="w-4 h-4" />
         </button>

@@ -6,9 +6,11 @@ import {
   PanelLeft,
   Phone,
   PhoneOff,
+  Stethoscope,
   UserCircle2,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { BreathingOrb } from './components/BreathingOrb';
 import { ChatWorkspace } from './components/ChatWorkspace';
@@ -16,10 +18,13 @@ import { AccountSection, type AccountSectionTab } from './components/AccountSect
 import { AuthModal, type AuthModalTab } from './components/AuthModal';
 import { HomePage } from './components/HomePage';
 import { StillMindLogo } from './components/StillMindLogo';
+import { ThemeToggle } from './components/ThemeToggle';
 import { OnboardingModal } from './components/OnboardingModal';
 import { EmergencyOverlay } from './components/EmergencyOverlay';
 import { ReflectionCard } from './components/ReflectionCard';
 import { ChatHistorySidebar } from './components/ChatHistorySidebar';
+import { TherapistsHub } from './components/TherapistsHub';
+import { TherapistPortalPage } from './components/TherapistPortalPage';
 import type { ReflectionReportData } from './utils/exportReport';
 import {
   sanitizePreScreeningProfile,
@@ -27,27 +32,32 @@ import {
   type PreScreeningProfile,
 } from './shared/preScreening';
 import {
-  deriveChatTitle,
   type ChatThreadSummary,
   type ConversationMessage,
 } from './shared/conversation';
 import type { TranscriptEntry } from './db/schema';
 
-const PRESCREENING_STORAGE_KEY = 'stillmind_prescreening_v1';
+const LEGACY_PRESCREENING_KEY = 'stillmind_prescreening_v1';
 const LEGACY_THREAD_STORAGE_KEY = 'stillmind_thread_v1';
 const LOCAL_THREADS_STORAGE_KEY = 'stillmind_threads_v2';
+const THERAPIST_TOKEN_STORAGE_KEY = 'stillmind_therapist_token_v1';
 
-interface LocalChatThread {
-  id: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-  messages: ConversationMessage[];
+function loadStoredTherapistToken(): string | null {
+  try {
+    const val = window.localStorage.getItem(THERAPIST_TOKEN_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
-function loadStoredPreScreening(): PreScreeningProfile | null {
+function getUserPreScreeningKey(uid: string): string {
+  return `stillmind_prescreening_u_${uid}`;
+}
+
+function loadStoredPreScreeningForUser(uid: string): PreScreeningProfile | null {
   try {
-    const raw = window.localStorage.getItem(PRESCREENING_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getUserPreScreeningKey(uid));
     if (!raw) return null;
     return sanitizePreScreeningProfile(JSON.parse(raw));
   } catch {
@@ -55,91 +65,15 @@ function loadStoredPreScreening(): PreScreeningProfile | null {
   }
 }
 
-function sanitizeStoredMessages(raw: unknown): ConversationMessage[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (m): m is ConversationMessage =>
-        Boolean(m) &&
-        typeof m === 'object' &&
-        typeof m.id === 'string' &&
-        typeof m.text === 'string' &&
-        (m.role === 'user' || m.role === 'assistant') &&
-        (m.channel === 'chat' || m.channel === 'call')
-    )
-    .slice(-80);
-}
-
-function loadStoredLocalThreads(): LocalChatThread[] {
+function clearLegacyUnscopedLocalData(): void {
   try {
-    const raw = window.localStorage.getItem(LOCAL_THREADS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter(
-            (t): t is LocalChatThread =>
-              Boolean(t) &&
-              typeof t === 'object' &&
-              typeof t.id === 'string' &&
-              typeof t.title === 'string' &&
-              Array.isArray(t.messages)
-          )
-          .map((t) => ({
-            id: t.id,
-            title: t.title,
-            createdAt:
-              typeof t.createdAt === 'string'
-                ? t.createdAt
-                : new Date().toISOString(),
-            updatedAt:
-              typeof t.updatedAt === 'string'
-                ? t.updatedAt
-                : new Date().toISOString(),
-            messages: sanitizeStoredMessages(t.messages),
-          }))
-          .filter((t) => t.messages.length > 0);
-      }
-    }
-
-    const legacyRaw = window.localStorage.getItem(LEGACY_THREAD_STORAGE_KEY);
-    if (legacyRaw) {
-      const legacyMsgs = sanitizeStoredMessages(JSON.parse(legacyRaw));
-      if (legacyMsgs.length > 0) {
-        const firstUser = legacyMsgs.find((m) => m.role === 'user');
-        const lastMsg = legacyMsgs[legacyMsgs.length - 1];
-        return [
-          {
-            id: `local-${Date.now()}`,
-            title: firstUser
-              ? deriveChatTitle(firstUser.text, 'Previous Conversation')
-              : 'Previous Conversation',
-            createdAt: legacyMsgs[0].timestamp || new Date().toISOString(),
-            updatedAt: lastMsg.timestamp || new Date().toISOString(),
-            messages: legacyMsgs,
-          },
-        ];
-      }
-    }
-    return [];
+    window.localStorage.removeItem(LEGACY_PRESCREENING_KEY);
+    window.localStorage.removeItem(LOCAL_THREADS_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_THREAD_STORAGE_KEY);
+    window.localStorage.removeItem('stillmind_disclaimer_v1');
   } catch {
-    return [];
+    // Ignore storage restriction
   }
-}
-
-function toThreadSummary(thread: LocalChatThread): ChatThreadSummary {
-  const nonDivider = thread.messages.filter((m) => !m.callDivider);
-  const lastMsg = nonDivider[nonDivider.length - 1] ?? thread.messages[thread.messages.length - 1];
-  return {
-    id: thread.id,
-    title: thread.title,
-    lastMessagePreview: lastMsg
-      ? lastMsg.text.replace(/\s+/g, ' ').trim().slice(0, 140)
-      : null,
-    createdAt: thread.createdAt,
-    updatedAt: thread.updatedAt,
-    messageCount: nonDivider.length,
-  };
 }
 
 function formatTimer(seconds: number): string {
@@ -170,46 +104,63 @@ function VoiceCompanionApp() {
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('signin');
 
   const [preScreeningProfile, setPreScreeningProfile] =
-    useState<PreScreeningProfile | null>(() => loadStoredPreScreening());
+    useState<PreScreeningProfile | null>(null);
 
-  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
-    return loadStoredPreScreening() === null;
-  });
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
+
+  useEffect(() => {
+    clearLegacyUnscopedLocalData();
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setPreScreeningProfile(null);
+      setShowOnboarding(false);
+      return;
+    }
+    const stored = loadStoredPreScreeningForUser(user.uid);
+    setPreScreeningProfile(stored);
+    setShowOnboarding(stored === null);
+  }, [user]);
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3 | 4 | undefined>(
     undefined
   );
 
   const [manualEmergencyOpen, setManualEmergencyOpen] = useState(false);
 
-  const [activeMode, setActiveMode] = useState<'call' | 'chat' | 'account'>(
-    'call'
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(window.location.pathname);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateToPath = useCallback((path: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setCurrentPath(path);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const [activeMode, setActiveMode] = useState<
+    'call' | 'chat' | 'therapists' | 'account'
+  >('call');
+  const [therapistToken, setTherapistToken] = useState<string | null>(() =>
+    loadStoredTherapistToken()
   );
   const [accountSection, setAccountSection] =
     useState<AccountSectionTab>('profile');
 
-  const [localThreads, setLocalThreads] = useState<LocalChatThread[]>(() =>
-    loadStoredLocalThreads()
-  );
-  const localThreadsRef = useRef<LocalChatThread[]>(localThreads);
-  useEffect(() => {
-    localThreadsRef.current = localThreads;
-    try {
-      window.localStorage.setItem(
-        LOCAL_THREADS_STORAGE_KEY,
-        JSON.stringify(localThreads.slice(0, 40))
-      );
-    } catch {
-      // Ignore storage restriction
-    }
-  }, [localThreads]);
-
   const [remoteThreads, setRemoteThreads] = useState<ChatThreadSummary[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
 
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
-    const initialLocal = loadStoredLocalThreads();
-    return initialLocal[0]?.id ?? null;
-  });
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
@@ -217,10 +168,7 @@ function VoiceCompanionApp() {
 
   const [conversationThread, setConversationThread] = useState<
     ConversationMessage[]
-  >(() => {
-    const initialLocal = loadStoredLocalThreads();
-    return initialLocal[0]?.messages ?? [];
-  });
+  >([]);
   const conversationThreadRef = useRef<ConversationMessage[]>(conversationThread);
   useEffect(() => {
     conversationThreadRef.current = conversationThread;
@@ -245,46 +193,11 @@ function VoiceCompanionApp() {
     crisisFlagged: boolean;
   } | null>(null);
 
-  const upsertLocalThreadMessages = useCallback(
-    (
-      threadId: string,
-      updater: (prevMessages: ConversationMessage[]) => ConversationMessage[],
-      fallbackTitle = 'New Conversation'
-    ) => {
-      setLocalThreads((prev) => {
-        const existing = prev.find((t) => t.id === threadId);
-        const updatedMessages = updater(existing?.messages ?? []).slice(-80);
-        if (updatedMessages.length === 0) return prev;
-        const firstUser = updatedMessages.find(
-          (m) => m.role === 'user' && !m.callDivider
-        );
-        const nowIso = new Date().toISOString();
-        const title =
-          existing && existing.title !== 'New Conversation'
-            ? existing.title
-            : firstUser
-              ? deriveChatTitle(firstUser.text, fallbackTitle)
-              : fallbackTitle;
-        const nextThread: LocalChatThread = {
-          id: threadId,
-          title,
-          createdAt: existing?.createdAt ?? nowIso,
-          updatedAt: nowIso,
-          messages: updatedMessages,
-        };
-        return [nextThread, ...prev.filter((t) => t.id !== threadId)].slice(
-          0,
-          40
-        );
-      });
-    },
-    []
-  );
-
   const handleCallTranscriptSync = useCallback(
     (entries: TranscriptEntry[], callId: string) => {
+      if (!user) return;
       const prefix = `call-${callId}-`;
-      const computeNext = (prev: ConversationMessage[]) => {
+      setConversationThread((prev) => {
         const withoutThisCall = prev.filter((item) => !item.id.startsWith(prefix));
         const syncedEntries: ConversationMessage[] = entries.map((entry, idx) => ({
           id: `${prefix}${idx}`,
@@ -294,21 +207,9 @@ function VoiceCompanionApp() {
           timestamp: entry.timestamp,
         }));
         return [...withoutThisCall, ...syncedEntries].slice(-80);
-      };
-
-      setConversationThread((prev) => computeNext(prev));
-
-      if (!user) {
-        let targetId = activeThreadIdRef.current;
-        if (!targetId) {
-          targetId = `local-${Date.now()}`;
-          activeThreadIdRef.current = targetId;
-          setActiveThreadId(targetId);
-        }
-        upsertLocalThreadMessages(targetId, computeNext, 'Voice Call');
-      }
+      });
     },
-    [user, upsertLocalThreadMessages]
+    [user]
   );
 
   const {
@@ -332,36 +233,107 @@ function VoiceCompanionApp() {
     callState === 'listening' ||
     callState === 'speaking';
 
-  const handleCompletePreScreening = (profile: PreScreeningProfile) => {
-    setPreScreeningProfile(profile);
-    try {
-      window.localStorage.setItem(
-        PRESCREENING_STORAGE_KEY,
-        JSON.stringify(profile)
-      );
-      window.localStorage.setItem('stillmind_disclaimer_v1', 'accepted');
-    } catch {
-      // Ignore storage restriction
-    }
-    setShowOnboarding(false);
-    setOnboardingStep(undefined);
-  };
+  const syncReflectionConsentToServer = useCallback(
+    async (accepted: boolean) => {
+      if (!user) return;
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        await fetch('/api/users/reflection-consent', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ accepted }),
+        });
+      } catch {
+        // Non-fatal consent sync
+      }
+    },
+    [user, getIdToken]
+  );
 
-  const handleSaveProfile = useCallback((profile: PreScreeningProfile) => {
-    setPreScreeningProfile(profile);
+  const handleSaveTherapistToken = useCallback((token: string) => {
+    setTherapistToken(token);
     try {
-      window.localStorage.setItem(
-        PRESCREENING_STORAGE_KEY,
-        JSON.stringify(profile)
-      );
-      window.localStorage.setItem('stillmind_disclaimer_v1', 'accepted');
+      window.localStorage.setItem(THERAPIST_TOKEN_STORAGE_KEY, token);
     } catch {
       // Ignore storage restriction
     }
   }, []);
 
+  const handleAcceptReflectionConsent = useCallback(
+    async (accepted: boolean) => {
+      if (!user) return;
+      setPreScreeningProfile((prev) => {
+        if (!prev) return prev;
+        const next: PreScreeningProfile = {
+          ...prev,
+          reflectionShareConsent: accepted,
+        };
+        try {
+          window.localStorage.setItem(
+            getUserPreScreeningKey(user.uid),
+            JSON.stringify(next)
+          );
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+      await syncReflectionConsentToServer(accepted);
+    },
+    [user, syncReflectionConsentToServer]
+  );
+
+  const handleCompletePreScreening = (profile: PreScreeningProfile) => {
+    if (!user) {
+      setShowOnboarding(false);
+      return;
+    }
+    setPreScreeningProfile(profile);
+    try {
+      window.localStorage.setItem(
+        getUserPreScreeningKey(user.uid),
+        JSON.stringify(profile)
+      );
+    } catch {
+      // Ignore storage restriction
+    }
+    setShowOnboarding(false);
+    setOnboardingStep(undefined);
+    if (profile.reflectionShareConsent) {
+      void syncReflectionConsentToServer(true);
+    }
+  };
+
+  const handleSaveProfile = useCallback(
+    (profile: PreScreeningProfile) => {
+      if (!user) return;
+      setPreScreeningProfile(profile);
+      try {
+        window.localStorage.setItem(
+          getUserPreScreeningKey(user.uid),
+          JSON.stringify(profile)
+        );
+      } catch {
+        // Ignore storage restriction
+      }
+      if (typeof profile.reflectionShareConsent === 'boolean') {
+        void syncReflectionConsentToServer(profile.reflectionShareConsent);
+      }
+    },
+    [user, syncReflectionConsentToServer]
+  );
+
   const handleQuickVoiceChange = useCallback(
     (voice: CompanionVoice) => {
+      if (!user) {
+        setAuthModalTab('signin');
+        setAuthModalOpen(true);
+        return;
+      }
       if (!preScreeningProfile) {
         setShowOnboarding(true);
         return;
@@ -373,14 +345,14 @@ function VoiceCompanionApp() {
       setPreScreeningProfile(updated);
       try {
         window.localStorage.setItem(
-          PRESCREENING_STORAGE_KEY,
+          getUserPreScreeningKey(user.uid),
           JSON.stringify(updated)
         );
       } catch {
         // Ignore storage restriction
       }
     },
-    [preScreeningProfile]
+    [user, preScreeningProfile]
   );
 
   const handleTriggerPreScreenEmergency = () => {
@@ -478,9 +450,9 @@ function VoiceCompanionApp() {
     if (!user) {
       setRemoteThreads([]);
       setThreadsLoading(false);
-      const firstLocal = localThreadsRef.current[0];
-      setActiveThreadId(firstLocal?.id ?? null);
-      setConversationThread(firstLocal?.messages ?? []);
+      setActiveThreadId(null);
+      activeThreadIdRef.current = null;
+      setConversationThread([]);
       return;
     }
 
@@ -534,7 +506,7 @@ function VoiceCompanionApp() {
 
   const handleEndCall = useCallback(async () => {
     const result = endCall();
-    if (result.transcript.length > 0) {
+    if (user && result.transcript.length > 0) {
       const divider: ConversationMessage = {
         id: `divider-${Date.now()}`,
         role: 'assistant',
@@ -545,43 +517,36 @@ function VoiceCompanionApp() {
       };
       setConversationThread((prev) => [...prev, divider]);
 
-      if (!user) {
-        const localId = activeThreadIdRef.current;
-        if (localId) {
-          upsertLocalThreadMessages(localId, (prev) => [...prev, divider]);
-        }
-      } else {
-        try {
-          const token = await getIdToken();
-          if (token) {
-            const syncRes = await fetch('/api/messages/sync', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({
-                threadId: activeThreadIdRef.current,
-                messages: result.transcript.map((entry, idx) => ({
-                  id: `sync-${Date.now()}-${idx}`,
-                  role: entry.role,
-                  text: entry.text,
-                  channel: 'call',
-                  timestamp: entry.timestamp,
-                })),
-              }),
-            });
-            if (syncRes.ok) {
-              const syncData = await syncRes.json();
-              if (syncData.thread) {
-                setActiveThreadId(syncData.thread.id);
-                upsertRemoteThread(syncData.thread);
-              }
+      try {
+        const token = await getIdToken();
+        if (token) {
+          const syncRes = await fetch('/api/messages/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              threadId: activeThreadIdRef.current,
+              messages: result.transcript.map((entry, idx) => ({
+                id: `sync-${Date.now()}-${idx}`,
+                role: entry.role,
+                text: entry.text,
+                channel: 'call',
+                timestamp: entry.timestamp,
+              })),
+            }),
+          });
+          if (syncRes.ok) {
+            const syncData = await syncRes.json();
+            if (syncData.thread) {
+              setActiveThreadId(syncData.thread.id);
+              upsertRemoteThread(syncData.thread);
             }
           }
-        } catch {
-          // Non-fatal sync
         }
+      } catch {
+        // Non-fatal sync
       }
     }
 
@@ -592,12 +557,17 @@ function VoiceCompanionApp() {
     getIdToken,
     requestReflection,
     user,
-    upsertLocalThreadMessages,
     upsertRemoteThread,
   ]);
 
   const handleSendChatMessage = useCallback(
     async (text: string) => {
+      if (!user) {
+        setChatError('Please log in to view or send chats.');
+        setAuthModalTab('signin');
+        setAuthModalOpen(true);
+        return;
+      }
       setChatError(null);
       const userMsgId = `chat-${Date.now()}-u`;
       const nowIso = new Date().toISOString();
@@ -613,36 +583,26 @@ function VoiceCompanionApp() {
         timestamp: nowIso,
       };
 
-      let guestThreadId = activeThreadIdRef.current;
-      if (!user) {
-        if (!guestThreadId) {
-          guestThreadId = `local-${Date.now()}`;
-          activeThreadIdRef.current = guestThreadId;
-          setActiveThreadId(guestThreadId);
-        }
-        upsertLocalThreadMessages(guestThreadId, (prev) => [...prev, userEntry]);
-      }
-
       setConversationThread((prev) => [...prev, userEntry]);
       setIsSendingChat(true);
 
       try {
         const token = await getIdToken();
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (token) {
-          headers.Authorization = `Bearer ${token}`;
+        if (!token) {
+          throw new Error('Please log in to continue chatting.');
         }
 
         const res = await fetch('/api/chat', {
           method: 'POST',
-          headers,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
           body: JSON.stringify({
             message: text,
             history: historySnapshot,
             preScreening: preScreeningProfile,
-            threadId: user ? activeThreadIdRef.current : null,
+            threadId: activeThreadIdRef.current,
           }),
         });
 
@@ -688,12 +648,7 @@ function VoiceCompanionApp() {
 
         setConversationThread((prev) => [...prev, assistantEntry]);
 
-        if (!user && guestThreadId) {
-          upsertLocalThreadMessages(guestThreadId, (prev) => [
-            ...prev,
-            assistantEntry,
-          ]);
-        } else if (user && data.thread) {
+        if (data.thread) {
           setActiveThreadId(data.thread.id);
           upsertRemoteThread(data.thread);
         }
@@ -709,7 +664,6 @@ function VoiceCompanionApp() {
       getIdToken,
       preScreeningProfile,
       user,
-      upsertLocalThreadMessages,
       upsertRemoteThread,
     ]
   );
@@ -724,16 +678,11 @@ function VoiceCompanionApp() {
 
   const handleSelectThread = useCallback(
     async (threadId: string) => {
+      if (!user) return;
       setChatError(null);
       setActiveThreadId(threadId);
       activeThreadIdRef.current = threadId;
       setActiveMode('chat');
-
-      if (!user) {
-        const found = localThreadsRef.current.find((t) => t.id === threadId);
-        setConversationThread(found?.messages ?? []);
-        return;
-      }
 
       try {
         const token = await getIdToken();
@@ -762,15 +711,7 @@ function VoiceCompanionApp() {
 
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
-      if (!user) {
-        setLocalThreads((prev) => prev.filter((t) => t.id !== threadId));
-        if (activeThreadIdRef.current === threadId) {
-          setActiveThreadId(null);
-          setConversationThread([]);
-        }
-        return;
-      }
-
+      if (!user) return;
       const token = await getIdToken();
       if (!token) return;
       const res = await fetch(`/api/chats/${encodeURIComponent(threadId)}`, {
@@ -790,19 +731,7 @@ function VoiceCompanionApp() {
 
   const handleClearAllChats = useCallback(async () => {
     setChatError(null);
-    if (!user) {
-      setLocalThreads([]);
-      setActiveThreadId(null);
-      setConversationThread([]);
-      try {
-        window.localStorage.removeItem(LOCAL_THREADS_STORAGE_KEY);
-        window.localStorage.removeItem(LEGACY_THREAD_STORAGE_KEY);
-      } catch {
-        // Ignore storage restriction
-      }
-      return;
-    }
-
+    if (!user) return;
     const token = await getIdToken();
     if (!token) return;
     const res = await fetch('/api/chats', {
@@ -845,9 +774,23 @@ function VoiceCompanionApp() {
             : 'Listening...'
           : 'Ready when you are';
 
+  if (currentPath === '/apply-therapist' || currentPath === '/therapist-desk') {
+    return (
+      <TherapistPortalPage
+        initialSection={currentPath === '/therapist-desk' ? 'desk' : 'apply'}
+        therapistToken={therapistToken}
+        onSaveTherapistToken={handleSaveTherapistToken}
+        onNavigateHome={() => navigateToPath('/')}
+        onNavigateSection={(sec) =>
+          navigateToPath(sec === 'desk' ? '/therapist-desk' : '/apply-therapist')
+        }
+      />
+    );
+  }
+
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0B0F19] text-slate-100 flex items-center justify-center">
+      <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 flex items-center justify-center transition-colors">
         <StillMindLogo size="lg" />
       </div>
     );
@@ -858,6 +801,7 @@ function VoiceCompanionApp() {
       <>
         <HomePage
           authError={authError}
+          hasTherapistProfile={Boolean(therapistToken)}
           onSignIn={async () => {
             const signedInUser = await signInWithGoogle();
             if (signedInUser) {
@@ -869,6 +813,13 @@ function VoiceCompanionApp() {
             setAuthModalOpen(true);
           }}
           onContinueAsGuest={() => setHasEnteredApp(true)}
+          onConnectTherapists={() => {
+            setShowOnboarding(false);
+            setActiveMode('therapists');
+            setHasEnteredApp(true);
+          }}
+          onOpenApplyTherapistPage={() => navigateToPath('/apply-therapist')}
+          onOpenTherapistDesk={() => navigateToPath('/therapist-desk')}
         />
         <AuthModal
           open={authModalOpen}
@@ -889,18 +840,16 @@ function VoiceCompanionApp() {
     );
   }
 
-  const sidebarThreads: ChatThreadSummary[] = user
-    ? remoteThreads
-    : localThreads.map(toThreadSummary);
+  const sidebarThreads: ChatThreadSummary[] = user ? remoteThreads : [];
 
   return (
-    <div className="h-screen bg-[#0B0F19] text-slate-100 flex relative overflow-hidden">
-      {/* Subtle midnight ambient gradient */}
+    <div className="h-screen bg-[#F7F9FC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 flex relative overflow-hidden transition-colors">
+      {/* Subtle ambient gradient */}
       <div
-        className="pointer-events-none fixed inset-0 opacity-60"
+        className="pointer-events-none fixed inset-0 opacity-60 dark:opacity-60"
         style={{
           background:
-            'radial-gradient(circle at 50% 42%, rgba(167,139,250,0.08) 0%, rgba(94,234,212,0.04) 35%, rgba(11,15,25,0) 70%)',
+            'radial-gradient(circle at 50% 42%, rgba(124,58,237,0.08) 0%, rgba(13,148,136,0.05) 35%, rgba(11,15,25,0) 70%)',
         }}
       />
 
@@ -917,6 +866,10 @@ function VoiceCompanionApp() {
         onDeleteThread={handleDeleteThread}
         onClearAllChats={handleClearAllChats}
         onSignIn={signInWithGoogle}
+        onOpenEmailAuth={(tab) => {
+          setAuthModalTab(tab);
+          setAuthModalOpen(true);
+        }}
         onOpenReflections={() => {
           setAccountSection('memory');
           setActiveMode('account');
@@ -925,8 +878,8 @@ function VoiceCompanionApp() {
 
       {/* Main Content Shell */}
       <div className="relative z-10 flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Top Bar: Brand + Chat History Toggle — Voice/Chat/Account Switch — Account Profile */}
-        <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 sm:gap-6 shrink-0 border-b border-slate-800/60">
+        {/* Top Bar: Brand + Chat History Toggle — Voice/Chat/Therapists/Account Switch — Theme + Profile */}
+        <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 sm:gap-4 shrink-0 border-b border-slate-200 dark:border-slate-800/60">
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
@@ -939,8 +892,8 @@ function VoiceCompanionApp() {
               aria-expanded={chatSidebarOpen}
               className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 chatSidebarOpen
-                  ? 'border-[#5EEAD4]/40 bg-[#5EEAD4]/10 text-[#99F6E4]'
-                  : 'border-slate-800/90 bg-[#111726]/80 text-slate-300 hover:text-white hover:bg-[#161E31]'
+                  ? 'border-teal-600/40 bg-teal-50 text-teal-800 dark:border-[#5EEAD4]/40 dark:bg-[#5EEAD4]/10 dark:text-[#99F6E4]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:text-slate-950 hover:bg-slate-100 dark:border-slate-800/90 dark:bg-[#111726]/80 dark:text-slate-300 dark:hover:text-white dark:hover:bg-[#161E31]'
               }`}
             >
               <PanelLeft className="w-4 h-4" />
@@ -952,7 +905,7 @@ function VoiceCompanionApp() {
                 type="button"
                 onClick={() => setHasEnteredApp(false)}
                 title="Back to Home"
-                className="cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
+                className="cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:focus-visible:outline-[#5EEAD4]"
               >
                 <StillMindLogo size="sm" />
               </button>
@@ -961,21 +914,21 @@ function VoiceCompanionApp() {
             )}
           </div>
 
-          {/* Unified Voice Call | Chat | Account Switch */}
+          {/* Unified Horizontally Swipeable Mode Switch */}
           <div
             role="tablist"
             aria-label="Workspace sections"
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#111726]/90 border border-slate-800/90 shrink-0"
+            className="order-3 md:order-2 w-full md:w-auto flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#111726]/90 border border-slate-200 dark:border-slate-800/90 overflow-x-auto snap-x no-scrollbar"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeMode === 'call'}
               onClick={() => setActiveMode('call')}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] snap-start inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeMode === 'call'
-                  ? 'bg-[#A78BFA] text-[#0B0F19] font-semibold'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'bg-violet-700 text-white dark:bg-[#A78BFA] dark:text-[#0B0F19] font-semibold shadow-sm'
+                  : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'
               }`}
             >
               <Phone className="w-3.5 h-3.5" />
@@ -986,10 +939,10 @@ function VoiceCompanionApp() {
               role="tab"
               aria-selected={activeMode === 'chat'}
               onClick={() => setActiveMode('chat')}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] snap-start inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeMode === 'chat'
-                  ? 'bg-[#A78BFA] text-[#0B0F19] font-semibold'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'bg-violet-700 text-white dark:bg-[#A78BFA] dark:text-[#0B0F19] font-semibold shadow-sm'
+                  : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'
               }`}
             >
               <MessageCircle className="w-3.5 h-3.5" />
@@ -998,12 +951,26 @@ function VoiceCompanionApp() {
             <button
               type="button"
               role="tab"
+              aria-selected={activeMode === 'therapists'}
+              onClick={() => setActiveMode('therapists')}
+              className={`min-h-[36px] snap-start inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeMode === 'therapists'
+                  ? 'bg-violet-700 text-white dark:bg-[#A78BFA] dark:text-[#0B0F19] font-semibold shadow-sm'
+                  : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span>Therapists</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeMode === 'account'}
               onClick={() => setActiveMode('account')}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] snap-start inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeMode === 'account'
-                  ? 'bg-[#A78BFA] text-[#0B0F19] font-semibold'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'bg-violet-700 text-white dark:bg-[#A78BFA] dark:text-[#0B0F19] font-semibold shadow-sm'
+                  : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'
               }`}
             >
               <UserCircle2 className="w-3.5 h-3.5" />
@@ -1011,27 +978,40 @@ function VoiceCompanionApp() {
             </button>
           </div>
 
-          <div className="hidden md:flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveMode('account')}
-              className="min-h-[38px] inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span className="max-w-[120px] truncate">
-                {preScreeningProfile?.preferredName &&
-                preScreeningProfile.preferredName !== 'Friend'
-                  ? preScreeningProfile.preferredName
-                  : user
-                    ? 'Profile'
-                    : 'Guest Profile'}
-              </span>
-            </button>
+          <div className="order-2 md:order-3 flex items-center gap-2 shrink-0">
+            <ThemeToggle compact />
+            {user ? (
+              <button
+                type="button"
+                onClick={() => setActiveMode('account')}
+                className="min-h-[38px] inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span className="max-w-[110px] truncate">
+                  {preScreeningProfile?.preferredName &&
+                  preScreeningProfile.preferredName !== 'Friend'
+                    ? preScreeningProfile.preferredName
+                    : 'Profile'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthModalTab('signin');
+                  setAuthModalOpen(true);
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Login</span>
+              </button>
+            )}
           </div>
         </header>
 
         {activeMode === 'chat' ? (
           <main className="flex-1 flex flex-col px-4 sm:px-6 pb-5 pt-3 min-h-0">
             <ChatWorkspace
+              user={user}
               messages={conversationThread}
               isSending={isSendingChat}
               error={chatError}
@@ -1040,6 +1020,20 @@ function VoiceCompanionApp() {
               onSendMessage={handleSendChatMessage}
               onNewChat={async () => handleNewChat()}
               onSwitchToCall={handleSwitchFromChatToCall}
+              onSignIn={signInWithGoogle}
+              onOpenEmailAuth={(tab) => {
+                setAuthModalTab(tab);
+                setAuthModalOpen(true);
+              }}
+            />
+          </main>
+        ) : activeMode === 'therapists' ? (
+          <main className="flex-1 overflow-y-auto px-4 sm:px-6 pb-10 pt-3 min-h-0">
+            <TherapistsHub
+              user={user}
+              preScreening={preScreeningProfile}
+              getIdToken={getIdToken}
+              onAcceptReflectionConsent={handleAcceptReflectionConsent}
             />
           </main>
         ) : activeMode === 'account' ? (
@@ -1059,11 +1053,18 @@ function VoiceCompanionApp() {
               onRequestPasswordOtp={requestAccountPasswordOtp}
               onVerifySetPassword={verifyAccountSetPassword}
               onSignOut={async () => {
+                setPreScreeningProfile(null);
+                setRemoteThreads([]);
+                setActiveThreadId(null);
+                activeThreadIdRef.current = null;
+                setConversationThread([]);
+                clearLegacyUnscopedLocalData();
                 await signOutUser();
                 setHasEnteredApp(false);
               }}
               onSaveProfile={handleSaveProfile}
               onRetakeCheckIn={() => {
+                if (!user) return;
                 setOnboardingStep(3);
                 setShowOnboarding(true);
               }}
@@ -1076,21 +1077,21 @@ function VoiceCompanionApp() {
         <div
           className={`inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full text-xs font-medium border transition-colors mb-8 ${
             callState === 'speaking'
-              ? 'bg-[#A78BFA]/12 border-[#A78BFA]/35 text-[#DDD6FE]'
+              ? 'bg-violet-50 border-violet-300 text-violet-800 dark:bg-[#A78BFA]/12 dark:border-[#A78BFA]/35 dark:text-[#DDD6FE]'
               : callState === 'listening'
-                ? 'bg-[#5EEAD4]/10 border-[#5EEAD4]/30 text-[#99F6E4]'
+                ? 'bg-teal-50 border-teal-300 text-teal-800 dark:bg-[#5EEAD4]/10 dark:border-[#5EEAD4]/30 dark:text-[#99F6E4]'
                 : callState === 'connecting'
-                  ? 'bg-slate-800/70 border-slate-700 text-slate-200'
-                  : 'bg-[#111726] border-slate-800/90 text-slate-400'
+                  ? 'bg-slate-100 border-slate-300 text-slate-800 dark:bg-slate-800/70 dark:border-slate-700 dark:text-slate-200'
+                  : 'bg-white border-slate-200 text-slate-600 shadow-xs dark:shadow-none dark:bg-[#111726] dark:border-slate-800/90 dark:text-slate-400'
           }`}
         >
           {isActiveCall && (
             <span
               className={`w-2 h-2 rounded-full ${
                 callState === 'speaking'
-                  ? 'bg-[#A78BFA]'
+                  ? 'bg-violet-600 dark:bg-[#A78BFA]'
                   : callState === 'listening'
-                    ? 'bg-[#5EEAD4]'
+                    ? 'bg-teal-600 dark:bg-[#5EEAD4]'
                     : 'bg-slate-400 animate-pulse'
               }`}
             />
@@ -1098,10 +1099,10 @@ function VoiceCompanionApp() {
           <span>{statusLabel}</span>
           {isActiveCall && (
             <>
-              <span aria-hidden="true" className="text-slate-600">
+              <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">
                 ·
               </span>
-              <span className="font-mono tabular-nums text-slate-300">
+              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                 {formatTimer(durationSeconds)}
               </span>
             </>
@@ -1119,7 +1120,7 @@ function VoiceCompanionApp() {
         {/* Subtle Whispered Line or Gentle Prompt */}
         <div className="min-h-[3.5rem] max-w-md w-full text-center mt-5 mb-8 px-4 flex flex-col items-center justify-center gap-3">
           {isActiveCall ? (
-            <p className="text-sm leading-relaxed text-slate-400 line-clamp-2">
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400 line-clamp-2">
               {liveCaption ||
                 (callState === 'connecting'
                   ? 'Connecting your quiet line...'
@@ -1127,21 +1128,21 @@ function VoiceCompanionApp() {
             </p>
           ) : (
             <>
-              <p className="text-sm leading-relaxed text-slate-400 text-balance">
-                {preScreeningProfile
+              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400 text-balance">
+                {user && preScreeningProfile
                   ? `Ready whenever you are, ${preScreeningProfile.preferredName}. Tap below to talk with ${preScreeningProfile.companionName || 'StillMind'}.`
                   : user
                     ? 'Tap below to begin a private voice call. Past session context is ready.'
-                    : 'Tap below to begin a private voice call anytime you need to talk.'}
+                    : 'Tap below to start a live voice call. Log in to view chats, user profile data, and saved reflections.'}
               </p>
 
               {/* Quick Voice Choice & Check-In Trigger */}
               <div className="flex flex-wrap items-center justify-center gap-3">
-                {preScreeningProfile && (
+                {user && preScreeningProfile && (
                   <div
                     role="group"
                     aria-label="Companion voice"
-                    className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#111726]/90 border border-slate-800/90"
+                    className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#111726]/90 border border-slate-200 dark:border-slate-800/90 shadow-xs dark:shadow-none"
                   >
                     <button
                       type="button"
@@ -1149,8 +1150,8 @@ function VoiceCompanionApp() {
                       aria-pressed={preScreeningProfile.companionVoice !== 'male'}
                       className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                         preScreeningProfile.companionVoice !== 'male'
-                          ? 'bg-[#A78BFA]/20 text-[#DDD6FE]'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-violet-100 text-violet-800 dark:bg-[#A78BFA]/20 dark:text-[#DDD6FE]'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                       }`}
                     >
                       Female voice
@@ -1161,8 +1162,8 @@ function VoiceCompanionApp() {
                       aria-pressed={preScreeningProfile.companionVoice === 'male'}
                       className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                         preScreeningProfile.companionVoice === 'male'
-                          ? 'bg-[#A78BFA]/20 text-[#DDD6FE]'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-violet-100 text-violet-800 dark:bg-[#A78BFA]/20 dark:text-[#DDD6FE]'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                       }`}
                     >
                       Male voice
@@ -1170,21 +1171,36 @@ function VoiceCompanionApp() {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setActiveMode('account')}
-                  className="text-xs text-slate-400 hover:text-[#5EEAD4] transition-colors cursor-pointer"
-                >
-                  {preScreeningProfile ? (
-                    <span className="underline underline-offset-4 decoration-slate-700 hover:decoration-[#5EEAD4]">
-                      Edit profile &amp; companion
+                {user ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveMode('account')}
+                    className="text-xs text-slate-600 hover:text-teal-700 dark:text-slate-400 dark:hover:text-[#5EEAD4] transition-colors cursor-pointer"
+                  >
+                    {preScreeningProfile ? (
+                      <span className="underline underline-offset-4 decoration-slate-300 hover:decoration-teal-600 dark:decoration-slate-700 dark:hover:decoration-[#5EEAD4]">
+                        Edit profile &amp; companion
+                      </span>
+                    ) : (
+                      <span className="underline underline-offset-4 decoration-slate-300 hover:decoration-teal-600 dark:decoration-slate-700 dark:hover:decoration-[#5EEAD4]">
+                        Set up profile in Account
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthModalTab('signin');
+                      setAuthModalOpen(true);
+                    }}
+                    className="text-xs text-slate-700 hover:text-teal-700 dark:text-slate-300 dark:hover:text-[#5EEAD4] transition-colors cursor-pointer"
+                  >
+                    <span className="underline underline-offset-4 decoration-slate-300 hover:decoration-teal-600 dark:decoration-slate-700 dark:hover:decoration-[#5EEAD4]">
+                      Log in to view chats &amp; profile
                     </span>
-                  ) : (
-                    <span className="underline underline-offset-4 decoration-slate-700 hover:decoration-[#5EEAD4]">
-                      Set up profile in Account
-                    </span>
-                  )}
-                </button>
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -1201,10 +1217,10 @@ function VoiceCompanionApp() {
             aria-pressed={isMuted}
             className={`w-12 h-12 rounded-full flex items-center justify-center border transition-all ${
               !isActiveCall
-                ? 'opacity-30 border-slate-800 text-slate-500 cursor-not-allowed'
+                ? 'opacity-40 border-slate-300 text-slate-400 dark:border-slate-800 dark:text-slate-500 cursor-not-allowed'
                 : isMuted
-                  ? 'bg-amber-500/15 border-amber-400/50 text-amber-300 hover:bg-amber-500/25 cursor-pointer'
-                  : 'bg-[#121827] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-600 cursor-pointer'
+                  ? 'bg-amber-50 border-amber-400 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/15 dark:border-amber-400/50 dark:text-amber-300 dark:hover:bg-amber-500/25 cursor-pointer'
+                  : 'bg-white border-slate-300 text-slate-700 hover:text-slate-950 hover:border-slate-400 dark:bg-[#121827] dark:border-slate-700/80 dark:text-slate-300 dark:hover:text-white dark:hover:border-slate-600 cursor-pointer'
             }`}
           >
             {isMuted ? (
@@ -1220,7 +1236,7 @@ function VoiceCompanionApp() {
               type="button"
               onClick={handleEndCall}
               aria-label="End Call"
-              className="w-20 h-20 rounded-full flex flex-col items-center justify-center bg-rose-500 hover:bg-rose-400 active:scale-95 text-white shadow-lg shadow-rose-500/25 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-rose-300"
+              className="w-20 h-20 rounded-full flex flex-col items-center justify-center bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 active:scale-95 text-white shadow-lg shadow-rose-500/25 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-rose-300"
             >
               <PhoneOff className="w-6 h-6" />
               <span className="text-[11px] font-semibold mt-1 whitespace-nowrap">
@@ -1238,7 +1254,7 @@ function VoiceCompanionApp() {
                 )
               }
               aria-label="Start Call"
-              className="w-20 h-20 rounded-full flex flex-col items-center justify-center bg-[#A78BFA] hover:bg-[#B79CFF] active:scale-95 text-[#0B0F19] shadow-lg shadow-[#A78BFA]/25 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#5EEAD4]"
+              className="w-20 h-20 rounded-full flex flex-col items-center justify-center bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] active:scale-95 shadow-lg shadow-violet-700/25 dark:shadow-[#A78BFA]/25 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:focus-visible:outline-[#5EEAD4]"
             >
               <Phone className="w-6 h-6" />
               <span className="text-[11px] font-semibold mt-1 whitespace-nowrap">
@@ -1255,7 +1271,7 @@ function VoiceCompanionApp() {
         {(errorMessage || reflectionError) && (
           <div
             role="status"
-            className="mt-6 max-w-md px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 text-center flex flex-col items-center gap-2.5"
+            className="mt-6 max-w-md px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 dark:bg-rose-500/10 dark:border-rose-500/30 dark:text-rose-200 text-center flex flex-col items-center gap-2.5"
           >
             <span>{errorMessage || reflectionError}</span>
             {reflectionError && lastCallPayload && (
@@ -1263,7 +1279,7 @@ function VoiceCompanionApp() {
                 type="button"
                 disabled={isGeneratingReflection}
                 onClick={() => requestReflection(lastCallPayload)}
-                className="px-3.5 py-1.5 rounded-lg bg-[#A78BFA] hover:bg-[#B79CFF] disabled:opacity-50 text-[#0B0F19] font-semibold text-xs transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] disabled:opacity-50 font-semibold text-xs transition-colors cursor-pointer"
               >
                 {isGeneratingReflection ? 'Retrying...' : 'Retry Reflection'}
               </button>
@@ -1325,8 +1341,10 @@ function VoiceCompanionApp() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <VoiceCompanionApp />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <VoiceCompanionApp />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
