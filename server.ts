@@ -11,8 +11,32 @@ import {
   type Session,
   StartSensitivity,
 } from '@google/genai';
-import { adminAuth } from './src/lib/firebase-admin.ts';
-import { getOrCreateUser } from './src/db/users.ts';
+import {
+  createPasswordUser,
+  findUserByEmail,
+  normalizeEmail,
+  updateUserPassword,
+} from './src/db/users.ts';
+import {
+  consumeOtpRecord,
+  createOtpRecord,
+  getLatestActiveOtp,
+  incrementOtpAttempts,
+} from './src/db/otp.ts';
+import {
+  generateSixDigitOtp,
+  hashOtpCode,
+  hashPassword,
+  isEmailDeliveryConfigured,
+  isValidEmail,
+  MAX_OTP_ATTEMPTS,
+  OTP_TTL_SECONDS,
+  sendOtpEmail,
+  signSessionToken,
+  validatePasswordStrength,
+  verifyOtpHash,
+  verifyPassword,
+} from './src/server/authCrypto.ts';
 import {
   deleteAllUserSessions,
   deleteUserSessionById,
@@ -24,10 +48,19 @@ import {
 import {
   appendConversationMessages,
   deleteAllUserMessages,
+  deleteChatThreadById,
+  getThreadMessagesForUser,
   getUserConversationMessages,
+  listUserChatThreads,
+  parseDbThreadId,
 } from './src/db/messages.ts';
 import type { TranscriptEntry } from './src/db/schema.ts';
-import { type AuthRequest, optionalAuth, requireAuth } from './src/middleware/auth.ts';
+import {
+  type AuthRequest,
+  optionalAuth,
+  requireAuth,
+  verifyBearerToken,
+} from './src/middleware/auth.ts';
 import {
   buildTherapistSystemInstruction,
   generateChatReply,
@@ -53,7 +86,440 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    emailOtpConfigured: isEmailDeliveryConfigured(),
   });
+});
+
+// Current authenticated user status (safe fields only)
+app.get('/api/auth/me', requireAuth, (req: AuthRequest, res) => {
+  const dbUser = req.dbUser!;
+  res.json({
+    user: {
+      uid: dbUser.uid,
+      email: dbUser.email,
+      displayName: dbUser.displayName,
+      emailVerified: dbUser.emailVerified,
+      hasPassword: dbUser.hasPassword,
+    },
+  });
+});
+
+// Request 6-digit OTP to verify email before creating a password account
+app.post('/api/auth/register/request-otp', async (req, res) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!isValidEmail(rawEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    const email = normalizeEmail(rawEmail);
+
+    const passwordErr = validatePasswordStrength(password);
+    if (passwordErr) {
+      return res.status(400).json({ error: passwordErr });
+    }
+
+    const existing = await findUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({
+        error: existing.passwordHash
+          ? 'An account with this email already exists. Please sign in with your password.'
+          : 'This email is already linked to Google Sign-In. Sign in with Google first, then set a password inside Account & Profile.',
+      });
+    }
+
+    const otpCode = generateSixDigitOtp();
+    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+    await createOtpRecord({
+      email,
+      purpose: 'signup',
+      codeHash: hashOtpCode(email, 'signup', otpCode),
+      expiresAt,
+    });
+
+    const deliveryResult = await sendOtpEmail({
+      to: email,
+      code: otpCode,
+      purpose: 'signup',
+    });
+
+    return res.json({
+      sent: true,
+      delivery: deliveryResult.delivery,
+      expiresInSeconds: OTP_TTL_SECONDS,
+      ...(deliveryResult.delivery === 'preview' ? { previewOtp: otpCode } : {}),
+    });
+  } catch (error: unknown) {
+    console.error('Error requesting signup OTP:', error);
+    const msg =
+      error instanceof Error ? error.message : 'Could not send verification code.';
+    return res.status(500).json({ error: msg });
+  }
+});
+
+// Verify 6-digit OTP and create password-protected account
+app.post('/api/auth/register/verify', async (req, res) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const displayName =
+      typeof req.body?.displayName === 'string'
+        ? req.body.displayName.trim().slice(0, 60)
+        : null;
+
+    if (!isValidEmail(rawEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    const email = normalizeEmail(rawEmail);
+
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Please enter the 6-digit verification code.' });
+    }
+
+    const passwordErr = validatePasswordStrength(password);
+    if (passwordErr) {
+      return res.status(400).json({ error: passwordErr });
+    }
+
+    const existing = await findUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({
+        error: 'An account with this email already exists. Please sign in.',
+      });
+    }
+
+    const otpRecord = await getLatestActiveOtp(email, 'signup');
+    if (!otpRecord) {
+      return res.status(400).json({
+        error: 'No active verification code found. Please request a new OTP.',
+      });
+    }
+    if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
+      await consumeOtpRecord(otpRecord.id);
+      return res.status(429).json({
+        error: 'Too many incorrect attempts. Please request a fresh OTP code.',
+      });
+    }
+    if (otpRecord.expiresAt.getTime() < Date.now()) {
+      await consumeOtpRecord(otpRecord.id);
+      return res.status(400).json({
+        error: 'This verification code has expired. Please request a new code.',
+      });
+    }
+
+    const isMatch = verifyOtpHash(email, 'signup', otp, otpRecord.codeHash);
+    if (!isMatch) {
+      await incrementOtpAttempts(otpRecord.id, otpRecord.attempts);
+      return res.status(400).json({ error: 'Invalid 6-digit verification code.' });
+    }
+
+    await consumeOtpRecord(otpRecord.id);
+    const passwordHash = await hashPassword(password);
+    const created = await createPasswordUser({
+      email,
+      passwordHash,
+      displayName,
+    });
+
+    const token = signSessionToken({
+      id: created.id,
+      uid: created.uid,
+      email: created.email,
+    });
+
+    return res.json({
+      token,
+      user: {
+        uid: created.uid,
+        email: created.email,
+        displayName: created.displayName,
+        emailVerified: created.emailVerified,
+        hasPassword: true,
+      },
+    });
+  } catch (error: unknown) {
+    console.error('Error verifying signup OTP:', error);
+    return res.status(500).json({ error: 'Failed to create account. Please try again.' });
+  }
+});
+
+// Sign in with email and password
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!isValidEmail(rawEmail) || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+    const email = normalizeEmail(rawEmail);
+
+    const dbUser = await findUserByEmail(email);
+    if (!dbUser || !dbUser.passwordHash) {
+      return res.status(401).json({
+        error:
+          'Invalid email or password. If you joined with Google, sign in with Google first to set a password.',
+      });
+    }
+
+    const valid = await verifyPassword(password, dbUser.passwordHash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    const token = signSessionToken({
+      id: dbUser.id,
+      uid: dbUser.uid,
+      email: dbUser.email,
+    });
+
+    return res.json({
+      token,
+      user: {
+        uid: dbUser.uid,
+        email: dbUser.email,
+        displayName: dbUser.displayName,
+        emailVerified: dbUser.emailVerified,
+        hasPassword: true,
+      },
+    });
+  } catch (error: unknown) {
+    console.error('Error signing in with password:', error);
+    return res.status(500).json({ error: 'Unable to sign in right now.' });
+  }
+});
+
+// Authenticated: request 6-digit OTP to set or update password in Account
+app.post('/api/auth/password/request-otp', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const email = normalizeEmail(req.dbUser!.email);
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'No verified email found on this account.' });
+    }
+
+    const otpCode = generateSixDigitOtp();
+    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+    await createOtpRecord({
+      email,
+      purpose: 'set_password',
+      codeHash: hashOtpCode(email, 'set_password', otpCode),
+      expiresAt,
+    });
+
+    const deliveryResult = await sendOtpEmail({
+      to: email,
+      code: otpCode,
+      purpose: 'set_password',
+    });
+
+    return res.json({
+      sent: true,
+      delivery: deliveryResult.delivery,
+      expiresInSeconds: OTP_TTL_SECONDS,
+      ...(deliveryResult.delivery === 'preview' ? { previewOtp: otpCode } : {}),
+    });
+  } catch (error: unknown) {
+    console.error('Error requesting account password OTP:', error);
+    const msg =
+      error instanceof Error ? error.message : 'Could not send verification OTP.';
+    return res.status(500).json({ error: msg });
+  }
+});
+
+// Authenticated: verify 6-digit OTP and set or update account password
+app.post('/api/auth/password/set', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const email = normalizeEmail(req.dbUser!.email);
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Please enter the 6-digit OTP code.' });
+    }
+
+    const passwordErr = validatePasswordStrength(newPassword);
+    if (passwordErr) {
+      return res.status(400).json({ error: passwordErr });
+    }
+
+    const otpRecord = await getLatestActiveOtp(email, 'set_password');
+    if (!otpRecord) {
+      return res.status(400).json({
+        error: 'No active OTP found. Request a fresh verification code first.',
+      });
+    }
+    if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
+      await consumeOtpRecord(otpRecord.id);
+      return res.status(429).json({
+        error: 'Too many incorrect OTP attempts. Please request a new code.',
+      });
+    }
+    if (otpRecord.expiresAt.getTime() < Date.now()) {
+      await consumeOtpRecord(otpRecord.id);
+      return res.status(400).json({
+        error: 'This OTP has expired. Please request a new verification code.',
+      });
+    }
+
+    const isMatch = verifyOtpHash(email, 'set_password', otp, otpRecord.codeHash);
+    if (!isMatch) {
+      await incrementOtpAttempts(otpRecord.id, otpRecord.attempts);
+      return res.status(400).json({ error: 'Incorrect 6-digit OTP code.' });
+    }
+
+    await consumeOtpRecord(otpRecord.id);
+    const passwordHash = await hashPassword(newPassword);
+    const updated = await updateUserPassword(req.dbUser!.id, passwordHash);
+
+    return res.json({
+      updated: Boolean(updated),
+      hasPassword: true,
+      emailVerified: true,
+    });
+  } catch (error: unknown) {
+    console.error('Error setting account password:', error);
+    return res.status(500).json({ error: 'Failed to update password. Please try again.' });
+  }
+});
+
+// Forgot password: send 6-digit OTP to the respective email account
+app.post('/api/auth/reset/request-otp', async (req, res) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    if (!isValidEmail(rawEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    const emailConfigured = isEmailDeliveryConfigured();
+    if (!emailConfigured && process.env.NODE_ENV === 'production') {
+      return res.status(400).json({
+        error:
+          'Password reset emails require RESEND_API_KEY or SMTP credentials in Settings > Secrets. If you have Google linked, sign in with Google to update your password in Account & Profile.',
+      });
+    }
+
+    const email = normalizeEmail(rawEmail);
+    const existing = await findUserByEmail(email);
+
+    if (!existing) {
+      if (!emailConfigured) {
+        return res.status(404).json({
+          error:
+            'No StillMind account found for that email yet. Create an account first or sign in with Google.',
+        });
+      }
+      return res.json({
+        sent: true,
+        delivery: 'email',
+        expiresInSeconds: OTP_TTL_SECONDS,
+      });
+    }
+
+    const otpCode = generateSixDigitOtp();
+    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+    await createOtpRecord({
+      email,
+      purpose: 'reset_password',
+      codeHash: hashOtpCode(email, 'reset_password', otpCode),
+      expiresAt,
+    });
+    const deliveryResult = await sendOtpEmail({
+      to: email,
+      code: otpCode,
+      purpose: 'reset_password',
+    });
+
+    return res.json({
+      sent: true,
+      delivery: deliveryResult.delivery,
+      expiresInSeconds: OTP_TTL_SECONDS,
+      ...(deliveryResult.delivery === 'preview' ? { previewOtp: otpCode } : {}),
+    });
+  } catch (error: unknown) {
+    console.error('Error requesting reset OTP:', error);
+    return res.status(500).json({ error: 'Could not process password reset request.' });
+  }
+});
+
+app.post('/api/auth/reset/verify', async (req, res) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!isValidEmail(rawEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    const email = normalizeEmail(rawEmail);
+
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Please enter the 6-digit OTP code.' });
+    }
+
+    const passwordErr = validatePasswordStrength(newPassword);
+    if (passwordErr) {
+      return res.status(400).json({ error: passwordErr });
+    }
+
+    const existing = await findUserByEmail(email);
+    if (!existing) {
+      return res.status(400).json({ error: 'Invalid or expired verification code.' });
+    }
+
+    const otpRecord = await getLatestActiveOtp(email, 'reset_password');
+    if (!otpRecord) {
+      return res.status(400).json({ error: 'Invalid or expired verification code.' });
+    }
+    if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
+      await consumeOtpRecord(otpRecord.id);
+      return res.status(429).json({
+        error: 'Too many incorrect OTP attempts. Please request a new code.',
+      });
+    }
+    if (otpRecord.expiresAt.getTime() < Date.now()) {
+      await consumeOtpRecord(otpRecord.id);
+      return res.status(400).json({
+        error: 'This OTP has expired. Please request a new verification code.',
+      });
+    }
+
+    const isMatch = verifyOtpHash(email, 'reset_password', otp, otpRecord.codeHash);
+    if (!isMatch) {
+      await incrementOtpAttempts(otpRecord.id, otpRecord.attempts);
+      return res.status(400).json({ error: 'Incorrect 6-digit OTP code.' });
+    }
+
+    await consumeOtpRecord(otpRecord.id);
+    const passwordHash = await hashPassword(newPassword);
+    const updated = await updateUserPassword(existing.id, passwordHash);
+    if (!updated) {
+      return res.status(500).json({ error: 'Failed to update password.' });
+    }
+
+    const token = signSessionToken({
+      id: updated.id,
+      uid: updated.uid,
+      email: updated.email,
+    });
+
+    return res.json({
+      token,
+      user: {
+        uid: updated.uid,
+        email: updated.email,
+        displayName: updated.displayName,
+        emailVerified: updated.emailVerified,
+        hasPassword: true,
+      },
+    });
+  } catch (error: unknown) {
+    console.error('Error resetting password:', error);
+    return res.status(500).json({ error: 'Unable to reset password right now.' });
+  }
 });
 
 // List authenticated user's saved session memories
@@ -184,41 +650,133 @@ app.post('/api/sessions/reflect', optionalAuth, async (req: AuthRequest, res) =>
   }
 });
 
-// Load unified chat + voice call thread for authenticated user
+// List previous chat threads for the authenticated user
+app.get('/api/chats', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const threads = await listUserChatThreads(req.dbUser!.id);
+    res.json({ threads });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to load chat history.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// Load messages for a specific chat thread owned by the authenticated user
+app.get('/api/chats/:id/messages', requireAuth, async (req: AuthRequest, res) => {
+  const threadNumericId = parseDbThreadId(req.params.id);
+  if (!threadNumericId) {
+    return res.status(400).json({ error: 'Invalid chat thread ID.' });
+  }
+
+  try {
+    const messages = await getThreadMessagesForUser(
+      req.dbUser!.id,
+      threadNumericId,
+      100
+    );
+    if (messages === null) {
+      return res.status(404).json({ error: 'Chat conversation not found.' });
+    }
+    return res.json({ threadId: `db-${threadNumericId}`, messages });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Failed to load chat messages.';
+    return res.status(500).json({ error: msg });
+  }
+});
+
+// Delete a single chat thread owned by the authenticated user (preserves saved reflections)
+app.delete('/api/chats/:id', requireAuth, async (req: AuthRequest, res) => {
+  const threadNumericId = parseDbThreadId(req.params.id);
+  if (!threadNumericId) {
+    return res.status(400).json({ error: 'Invalid chat thread ID.' });
+  }
+
+  try {
+    const deleted = await deleteChatThreadById(req.dbUser!.id, threadNumericId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Chat conversation not found.' });
+    }
+    return res.json({ deleted: true });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to delete chat.';
+    return res.status(500).json({ error: msg });
+  }
+});
+
+// Delete all previous chat threads for the authenticated user (preserves saved reflections)
+app.delete('/api/chats', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await deleteAllUserMessages(req.dbUser!.id);
+    res.json({ cleared: true });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Failed to clear chat history.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// Load active chat + voice call thread for authenticated user
 app.get('/api/messages', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const messages = await getUserConversationMessages(req.dbUser!.id, 60);
-    res.json({ messages });
+    const requestedThreadId = parseDbThreadId(req.query?.threadId);
+    const result = await getUserConversationMessages(
+      req.dbUser!.id,
+      60,
+      requestedThreadId
+    );
+    res.json(result);
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Failed to load messages.';
     res.status(500).json({ error: msg });
   }
 });
 
-// Sync finalized voice-call turns into the persistent WhatsApp-style thread
+// Clear chat threads to reset conversation history (preserves saved session memories)
+app.delete('/api/messages', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await deleteAllUserMessages(req.dbUser!.id);
+    res.json({ cleared: true });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Failed to clear chat history.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// Sync finalized voice-call turns into the active StillMind chat thread
 app.post('/api/messages/sync', requireAuth, async (req: AuthRequest, res) => {
   try {
     const rawEntries = sanitizeConversationHistory(req.body?.messages, 60);
     if (rawEntries.length === 0) {
       return res.json({ synced: 0 });
     }
-    const inserted = await appendConversationMessages(
+    const threadNumericId = parseDbThreadId(req.body?.threadId);
+    const saved = await appendConversationMessages(
       req.dbUser!.id,
       rawEntries.map((item) => ({
         role: item.role,
         text: item.text,
         channel: item.channel,
         createdAt: new Date(item.timestamp),
-      }))
+      })),
+      {
+        threadNumericId,
+        fallbackTitle: 'Voice Call Conversation',
+      }
     );
-    res.json({ synced: inserted.length, messages: inserted });
+    res.json({
+      synced: saved.messages.length,
+      messages: saved.messages,
+      thread: saved.thread,
+    });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Failed to sync call messages.';
     res.status(500).json({ error: msg });
   }
 });
 
-// WhatsApp-style text chat endpoint sharing context with voice calls
+// Synced StillMind text chat endpoint sharing context with voice calls
 app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
@@ -246,14 +804,22 @@ app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
     }
 
     const preScreening = sanitizePreScreeningProfile(req.body?.preScreening);
+    const requestedThreadId = parseDbThreadId(req.body?.threadId);
     let recentThread = sanitizeConversationHistory(req.body?.history, 30);
     let recentMemories: Awaited<ReturnType<typeof getRecentSessionSummaries>> = [];
 
     if (req.dbUser) {
       try {
         recentMemories = await getRecentSessionSummaries(req.dbUser.id, 3);
-        if (recentThread.length === 0) {
-          recentThread = await getUserConversationMessages(req.dbUser.id, 30);
+        if (recentThread.length === 0 && requestedThreadId) {
+          const loaded = await getThreadMessagesForUser(
+            req.dbUser.id,
+            requestedThreadId,
+            30
+          );
+          if (loaded) {
+            recentThread = loaded;
+          }
         }
       } catch (dbErr) {
         console.warn('Non-fatal chat context load error:', dbErr);
@@ -274,23 +840,29 @@ app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
 
     const now = new Date();
     let savedToMemory = false;
+    let savedThread = null;
 
     if (req.dbUser) {
       try {
-        await appendConversationMessages(req.dbUser.id, [
-          {
-            role: 'user',
-            text: userMessage,
-            channel: 'chat',
-            createdAt: now,
-          },
-          {
-            role: 'assistant',
-            text: reply,
-            channel: 'chat',
-            createdAt: new Date(now.getTime() + 1),
-          },
-        ]);
+        const appended = await appendConversationMessages(
+          req.dbUser.id,
+          [
+            {
+              role: 'user',
+              text: userMessage,
+              channel: 'chat',
+              createdAt: now,
+            },
+            {
+              role: 'assistant',
+              text: reply,
+              channel: 'chat',
+              createdAt: new Date(now.getTime() + 1),
+            },
+          ],
+          { threadNumericId: requestedThreadId }
+        );
+        savedThread = appended.thread;
         savedToMemory = true;
       } catch (dbErr) {
         console.warn('Non-fatal chat message save error:', dbErr);
@@ -301,6 +873,7 @@ app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
       reply,
       timestamp: now.toISOString(),
       savedToMemory,
+      thread: savedThread,
     });
   } catch (error: unknown) {
     console.error('Error generating chat reply:', error);
@@ -327,11 +900,10 @@ app.post('/api/chat', optionalAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Delete all memories and synced conversation history for the authenticated user
+// Delete all saved reflection memories for the authenticated user (chat history remains separate)
 app.delete('/api/sessions', requireAuth, async (req: AuthRequest, res) => {
   try {
     await deleteAllUserSessions(req.dbUser!.id);
-    await deleteAllUserMessages(req.dbUser!.id);
     res.json({ deleted: true });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Failed to delete memories.';
@@ -400,6 +972,7 @@ wss.on('connection', (clientWs) => {
       data?: string;
       preScreening?: unknown;
       recentThread?: unknown;
+      threadId?: string | number | null;
     };
     try {
       msg = JSON.parse(raw.toString());
@@ -424,18 +997,23 @@ wss.on('connection', (clientWs) => {
           msg.recentThread,
           24
         );
+        const wsThreadNumericId = parseDbThreadId(msg.threadId);
 
         if (typeof msg.idToken === 'string' && msg.idToken.length > 0) {
           try {
-            const decoded = await adminAuth.verifyIdToken(msg.idToken);
-            const dbUser = await getOrCreateUser(
-              decoded.uid,
-              decoded.email ?? '',
-              typeof decoded.name === 'string' ? decoded.name : null
-            );
-            recentMemories = await getRecentSessionSummaries(dbUser.id, 3);
-            if (recentThread.length === 0) {
-              recentThread = await getUserConversationMessages(dbUser.id, 24);
+            const verified = await verifyBearerToken(msg.idToken);
+            if (verified) {
+              recentMemories = await getRecentSessionSummaries(verified.dbUser.id, 3);
+              if (recentThread.length === 0 && wsThreadNumericId) {
+                const loaded = await getThreadMessagesForUser(
+                  verified.dbUser.id,
+                  wsThreadNumericId,
+                  24
+                );
+                if (loaded) {
+                  recentThread = loaded;
+                }
+              }
             }
           } catch (authErr) {
             console.warn('Live call auth verification skipped:', authErr);
@@ -565,12 +1143,12 @@ wss.on('connection', (clientWs) => {
         const lastMessage = recentThread[recentThread.length - 1];
         const greetingPrompt =
           recentThread.length > 0
-            ? `The caller (${nameHint ?? 'user'}) just switched into this live voice call from your ongoing text/call thread (last message was from ${lastMessage.role === 'user' ? 'the caller' : 'you'}: "${lastMessage.text.slice(0, 120)}"). Speak as ${companionName}. Greet ${nameHint ?? 'them'} warmly in 1-2 short sentences, matching the exact language (English, Hinglish, or Hindi), formality, and emotional tone from the thread, and continue right where your conversation left off so they don't have to repeat what they just texted.`
+            ? `The caller (${nameHint ?? 'user'}) just switched into this live voice call from your ongoing text/call thread (last message was from ${lastMessage.role === 'user' ? 'the caller' : 'you'}: "${lastMessage.text.slice(0, 120)}"). Speak as ${companionName}. Greet ${nameHint ?? 'them'} warmly in 1-2 short sentences, matching their exact regional or global language, way of talking, formality, and emotional tone from the thread, and seamlessly ask one gentle, curious follow-up that goes one layer deeper without making them repeat anything.`
             : recentMemories.length > 0
-              ? `The phone call just connected. Speak as ${companionName}. Greet ${nameHint ? nameHint : 'the returning caller'} warmly in 1-2 short soothing sentences, gently referencing past context or today's check-in focus if natural, and mirror their language and tone as soon as they speak.`
+              ? `The phone call just connected. Speak as ${companionName}. Greet ${nameHint ? nameHint : 'the returning caller'} warmly in 1-2 short soothing sentences, gently referencing past context or today's check-in focus if natural, and mirror their language, way of talking, and curiosity as soon as they speak.`
               : preScreening
-                ? `The phone call just connected. Speak as ${companionName}. Greet ${nameHint ? nameHint : 'the caller'} warmly in 1-2 short soothing sentences, gently acknowledging what brought them here today (${preScreening.primaryReason}), and mirror their language and tone as soon as they speak.`
-                : `The phone call just connected. Speak as ${companionName}. Greet the caller warmly in 1-2 short soothing sentences, invite them to share what's on their mind, and mirror their language and tone as they speak.`;
+                ? `The phone call just connected. Speak as ${companionName}. Greet ${nameHint ? nameHint : 'the caller'} warmly in 1-2 short soothing sentences, gently acknowledging what brought them here today (${preScreening.primaryReason}), and mirror their language and way of talking to invite deeper self-exploration.`
+                : `The phone call just connected. Speak as ${companionName}. Greet the caller warmly in 1-2 short soothing sentences, invite them to share what's sitting on their mind, and mirror their exact language and way of talking as they speak.`;
 
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: greetingPrompt }] }],

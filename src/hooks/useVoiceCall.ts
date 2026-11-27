@@ -328,7 +328,8 @@ export function useVoiceCall(
   const startCall = useCallback(
     async (
       preScreening?: PreScreeningProfile | null,
-      recentThread?: ConversationMessage[]
+      recentThread?: ConversationMessage[],
+      threadId?: string | null
     ) => {
       if (callStateRef.current !== 'idle') return;
 
@@ -387,6 +388,7 @@ export function useVoiceCall(
             idToken: idToken ?? '',
             preScreening: preScreening ?? null,
             recentThread: (recentThread ?? []).slice(-24),
+            threadId: threadId ?? null,
           })
         );
       };

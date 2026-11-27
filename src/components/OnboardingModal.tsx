@@ -244,8 +244,8 @@ export function OnboardingModal({
 
             <p className="text-[15px] leading-relaxed text-slate-300 mb-5">
               StillMind is an interactive AI voice and chat companion built to
-              feel like a gentle, judgment-free conversation in Hinglish or
-              English—morning, afternoon, or late at night.
+              feel like a gentle, judgment-free conversation in any regional or
+              global language—morning, afternoon, or late at night.
             </p>
 
             <div className="rounded-xl bg-[#0D1322] border border-slate-800/90 p-4 sm:p-5 mb-5">

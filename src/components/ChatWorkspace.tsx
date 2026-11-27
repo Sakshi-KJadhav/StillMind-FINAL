@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCheck, Phone, Send } from 'lucide-react';
+import { CheckCheck, Phone, Send, SquarePen } from 'lucide-react';
 import type { ConversationMessage } from '../shared/conversation';
 import type { PreScreeningProfile } from '../shared/preScreening';
 
@@ -10,6 +10,7 @@ interface ChatWorkspaceProps {
   preScreening: PreScreeningProfile | null;
   isCallActive: boolean;
   onSendMessage: (text: string) => Promise<void>;
+  onNewChat: () => Promise<void>;
   onSwitchToCall: () => void;
 }
 
@@ -35,6 +36,7 @@ export function ChatWorkspace({
   preScreening,
   isCallActive,
   onSendMessage,
+  onNewChat,
   onSwitchToCall,
 }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState('');
@@ -81,7 +83,7 @@ export function ChatWorkspace({
       aria-label={`${companionName} Chat`}
       className="w-full max-w-3xl mx-auto flex-1 flex flex-col min-h-0 rounded-2xl bg-[#0F1524]/95 border border-slate-800/90 shadow-2xl overflow-hidden"
     >
-      {/* WhatsApp-style Chat Header */}
+      {/* StillMind Synced Chat Header */}
       <div className="px-5 py-3.5 border-b border-slate-800/80 bg-[#12192B] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <div
@@ -107,15 +109,35 @@ export function ChatWorkspace({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onSwitchToCall}
-          aria-label="Switch to Voice Call"
-          className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#A78BFA]/15 hover:bg-[#A78BFA]/25 border border-[#A78BFA]/35 text-xs font-semibold text-[#DDD6FE] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Phone className="w-4 h-4 text-[#5EEAD4]" />
-          <span>{isCallActive ? 'Return to Call' : 'Voice Call'}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={isSending}
+            onClick={() => {
+              void onNewChat();
+              setDraft('');
+              if (textareaRef.current) {
+                textareaRef.current.style.height = 'auto';
+                textareaRef.current.focus();
+              }
+            }}
+            aria-label="Start New Chat"
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-700/80 bg-[#151D31] hover:bg-[#1B253E] hover:border-slate-600 disabled:opacity-50 text-xs font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <SquarePen className="w-3.5 h-3.5 text-[#5EEAD4]" />
+            <span>New Chat</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSwitchToCall}
+            aria-label="Switch to Voice Call"
+            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#A78BFA]/15 hover:bg-[#A78BFA]/25 border border-[#A78BFA]/35 text-xs font-semibold text-[#DDD6FE] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Phone className="w-4 h-4 text-[#5EEAD4]" />
+            <span>{isCallActive ? 'Return to Call' : 'Voice Call'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Chat Messages Area */}
@@ -128,8 +150,8 @@ export function ChatWorkspace({
                 : 'Take a quiet breath and start whenever you like'}
             </p>
             <p className="text-sm leading-relaxed text-slate-400 mb-6">
-              Text here just like WhatsApp, or tap Voice Call anytime. Both
-              stay synced so you never have to repeat yourself.
+              Write in any regional or global language you feel at home in, or tap
+              Voice Call anytime. Both stay synced so you never have to repeat yourself.
             </p>
             <div className="w-full space-y-2">
               {STARTER_PROMPTS.map((starter) => (
@@ -234,7 +256,7 @@ export function ChatWorkspace({
         </div>
       )}
 
-      {/* WhatsApp-style Message Composer */}
+      {/* StillMind Message Composer */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -249,7 +271,7 @@ export function ChatWorkspace({
           value={draft}
           onChange={handleDraftChange}
           onKeyDown={handleKeyDown}
-          placeholder={`Message ${companionName} in Hinglish or English...`}
+          placeholder={`Message ${companionName} in any language...`}
           aria-label={`Message ${companionName}`}
           className="flex-1 min-h-[44px] max-h-32 px-4 py-2.5 rounded-2xl bg-[#0B0F19] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#A78BFA]/70 resize-none leading-relaxed"
         />

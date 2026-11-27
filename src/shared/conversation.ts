@@ -9,6 +9,22 @@ export interface ConversationMessage {
   callDivider?: boolean;
 }
 
+export interface ChatThreadSummary {
+  id: string;
+  title: string;
+  lastMessagePreview: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export function deriveChatTitle(rawText: string, fallback = 'New Conversation'): string {
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return fallback;
+  if (normalized.length <= 48) return normalized;
+  return `${normalized.slice(0, 45).trimEnd()}...`;
+}
+
 export function sanitizeConversationHistory(
   raw: unknown,
   limit = 40

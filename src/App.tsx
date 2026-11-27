@@ -12,22 +12,38 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { BreathingOrb } from './components/BreathingOrb';
 import { ChatWorkspace } from './components/ChatWorkspace';
-import { AccountSection } from './components/AccountSection';
+import { AccountSection, type AccountSectionTab } from './components/AccountSection';
+import { AuthModal, type AuthModalTab } from './components/AuthModal';
+import { HomePage } from './components/HomePage';
+import { StillMindLogo } from './components/StillMindLogo';
 import { OnboardingModal } from './components/OnboardingModal';
 import { EmergencyOverlay } from './components/EmergencyOverlay';
 import { ReflectionCard } from './components/ReflectionCard';
-import { MemorySidebar } from './components/MemorySidebar';
+import { ChatHistorySidebar } from './components/ChatHistorySidebar';
 import type { ReflectionReportData } from './utils/exportReport';
 import {
   sanitizePreScreeningProfile,
   type CompanionVoice,
   type PreScreeningProfile,
 } from './shared/preScreening';
-import type { ConversationMessage } from './shared/conversation';
+import {
+  deriveChatTitle,
+  type ChatThreadSummary,
+  type ConversationMessage,
+} from './shared/conversation';
 import type { TranscriptEntry } from './db/schema';
 
 const PRESCREENING_STORAGE_KEY = 'stillmind_prescreening_v1';
-const THREAD_STORAGE_KEY = 'stillmind_thread_v1';
+const LEGACY_THREAD_STORAGE_KEY = 'stillmind_thread_v1';
+const LOCAL_THREADS_STORAGE_KEY = 'stillmind_threads_v2';
+
+interface LocalChatThread {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ConversationMessage[];
+}
 
 function loadStoredPreScreening(): PreScreeningProfile | null {
   try {
@@ -39,26 +55,91 @@ function loadStoredPreScreening(): PreScreeningProfile | null {
   }
 }
 
-function loadStoredThread(): ConversationMessage[] {
+function sanitizeStoredMessages(raw: unknown): ConversationMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (m): m is ConversationMessage =>
+        Boolean(m) &&
+        typeof m === 'object' &&
+        typeof m.id === 'string' &&
+        typeof m.text === 'string' &&
+        (m.role === 'user' || m.role === 'assistant') &&
+        (m.channel === 'chat' || m.channel === 'call')
+    )
+    .slice(-80);
+}
+
+function loadStoredLocalThreads(): LocalChatThread[] {
   try {
-    const raw = window.localStorage.getItem(THREAD_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (m): m is ConversationMessage =>
-          m &&
-          typeof m === 'object' &&
-          typeof m.id === 'string' &&
-          typeof m.text === 'string' &&
-          (m.role === 'user' || m.role === 'assistant') &&
-          (m.channel === 'chat' || m.channel === 'call')
-      )
-      .slice(-80);
+    const raw = window.localStorage.getItem(LOCAL_THREADS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(
+            (t): t is LocalChatThread =>
+              Boolean(t) &&
+              typeof t === 'object' &&
+              typeof t.id === 'string' &&
+              typeof t.title === 'string' &&
+              Array.isArray(t.messages)
+          )
+          .map((t) => ({
+            id: t.id,
+            title: t.title,
+            createdAt:
+              typeof t.createdAt === 'string'
+                ? t.createdAt
+                : new Date().toISOString(),
+            updatedAt:
+              typeof t.updatedAt === 'string'
+                ? t.updatedAt
+                : new Date().toISOString(),
+            messages: sanitizeStoredMessages(t.messages),
+          }))
+          .filter((t) => t.messages.length > 0);
+      }
+    }
+
+    const legacyRaw = window.localStorage.getItem(LEGACY_THREAD_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacyMsgs = sanitizeStoredMessages(JSON.parse(legacyRaw));
+      if (legacyMsgs.length > 0) {
+        const firstUser = legacyMsgs.find((m) => m.role === 'user');
+        const lastMsg = legacyMsgs[legacyMsgs.length - 1];
+        return [
+          {
+            id: `local-${Date.now()}`,
+            title: firstUser
+              ? deriveChatTitle(firstUser.text, 'Previous Conversation')
+              : 'Previous Conversation',
+            createdAt: legacyMsgs[0].timestamp || new Date().toISOString(),
+            updatedAt: lastMsg.timestamp || new Date().toISOString(),
+            messages: legacyMsgs,
+          },
+        ];
+      }
+    }
+    return [];
   } catch {
     return [];
   }
+}
+
+function toThreadSummary(thread: LocalChatThread): ChatThreadSummary {
+  const nonDivider = thread.messages.filter((m) => !m.callDivider);
+  const lastMsg = nonDivider[nonDivider.length - 1] ?? thread.messages[thread.messages.length - 1];
+  return {
+    id: thread.id,
+    title: thread.title,
+    lastMessagePreview: lastMsg
+      ? lastMsg.text.replace(/\s+/g, ' ').trim().slice(0, 140)
+      : null,
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+    messageCount: nonDivider.length,
+  };
 }
 
 function formatTimer(seconds: number): string {
@@ -68,7 +149,25 @@ function formatTimer(seconds: number): string {
 }
 
 function VoiceCompanionApp() {
-  const { user, signInWithGoogle, signOutUser, getIdToken } = useAuth();
+  const {
+    user,
+    loading,
+    authError,
+    signInWithGoogle,
+    signInWithEmail,
+    requestSignupOtp,
+    verifySignupOtp,
+    requestResetOtp,
+    verifyResetOtp,
+    requestAccountPasswordOtp,
+    verifyAccountSetPassword,
+    signOutUser,
+    getIdToken,
+  } = useAuth();
+
+  const [hasEnteredApp, setHasEnteredApp] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('signin');
 
   const [preScreeningProfile, setPreScreeningProfile] =
     useState<PreScreeningProfile | null>(() => loadStoredPreScreening());
@@ -85,26 +184,52 @@ function VoiceCompanionApp() {
   const [activeMode, setActiveMode] = useState<'call' | 'chat' | 'account'>(
     'call'
   );
-  const [conversationThread, setConversationThread] = useState<
-    ConversationMessage[]
-  >(() => loadStoredThread());
-  const conversationThreadRef = useRef<ConversationMessage[]>(conversationThread);
+  const [accountSection, setAccountSection] =
+    useState<AccountSectionTab>('profile');
+
+  const [localThreads, setLocalThreads] = useState<LocalChatThread[]>(() =>
+    loadStoredLocalThreads()
+  );
+  const localThreadsRef = useRef<LocalChatThread[]>(localThreads);
   useEffect(() => {
-    conversationThreadRef.current = conversationThread;
+    localThreadsRef.current = localThreads;
     try {
       window.localStorage.setItem(
-        THREAD_STORAGE_KEY,
-        JSON.stringify(conversationThread.slice(-80))
+        LOCAL_THREADS_STORAGE_KEY,
+        JSON.stringify(localThreads.slice(0, 40))
       );
     } catch {
       // Ignore storage restriction
     }
+  }, [localThreads]);
+
+  const [remoteThreads, setRemoteThreads] = useState<ChatThreadSummary[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    const initialLocal = loadStoredLocalThreads();
+    return initialLocal[0]?.id ?? null;
+  });
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  const [conversationThread, setConversationThread] = useState<
+    ConversationMessage[]
+  >(() => {
+    const initialLocal = loadStoredLocalThreads();
+    return initialLocal[0]?.messages ?? [];
+  });
+  const conversationThreadRef = useRef<ConversationMessage[]>(conversationThread);
+  useEffect(() => {
+    conversationThreadRef.current = conversationThread;
   }, [conversationThread]);
 
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
-  const [memorySidebarOpen, setMemorySidebarOpen] = useState<boolean>(() => {
+  const [chatSidebarOpen, setChatSidebarOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.innerWidth >= 1024;
   });
@@ -120,10 +245,46 @@ function VoiceCompanionApp() {
     crisisFlagged: boolean;
   } | null>(null);
 
+  const upsertLocalThreadMessages = useCallback(
+    (
+      threadId: string,
+      updater: (prevMessages: ConversationMessage[]) => ConversationMessage[],
+      fallbackTitle = 'New Conversation'
+    ) => {
+      setLocalThreads((prev) => {
+        const existing = prev.find((t) => t.id === threadId);
+        const updatedMessages = updater(existing?.messages ?? []).slice(-80);
+        if (updatedMessages.length === 0) return prev;
+        const firstUser = updatedMessages.find(
+          (m) => m.role === 'user' && !m.callDivider
+        );
+        const nowIso = new Date().toISOString();
+        const title =
+          existing && existing.title !== 'New Conversation'
+            ? existing.title
+            : firstUser
+              ? deriveChatTitle(firstUser.text, fallbackTitle)
+              : fallbackTitle;
+        const nextThread: LocalChatThread = {
+          id: threadId,
+          title,
+          createdAt: existing?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+          messages: updatedMessages,
+        };
+        return [nextThread, ...prev.filter((t) => t.id !== threadId)].slice(
+          0,
+          40
+        );
+      });
+    },
+    []
+  );
+
   const handleCallTranscriptSync = useCallback(
     (entries: TranscriptEntry[], callId: string) => {
-      setConversationThread((prev) => {
-        const prefix = `call-${callId}-`;
+      const prefix = `call-${callId}-`;
+      const computeNext = (prev: ConversationMessage[]) => {
         const withoutThisCall = prev.filter((item) => !item.id.startsWith(prefix));
         const syncedEntries: ConversationMessage[] = entries.map((entry, idx) => ({
           id: `${prefix}${idx}`,
@@ -133,9 +294,21 @@ function VoiceCompanionApp() {
           timestamp: entry.timestamp,
         }));
         return [...withoutThisCall, ...syncedEntries].slice(-80);
-      });
+      };
+
+      setConversationThread((prev) => computeNext(prev));
+
+      if (!user) {
+        let targetId = activeThreadIdRef.current;
+        if (!targetId) {
+          targetId = `local-${Date.now()}`;
+          activeThreadIdRef.current = targetId;
+          setActiveThreadId(targetId);
+        }
+        upsertLocalThreadMessages(targetId, computeNext, 'Voice Call');
+      }
     },
-    []
+    [user, upsertLocalThreadMessages]
   );
 
   const {
@@ -293,34 +466,67 @@ function VoiceCompanionApp() {
     [getIdToken]
   );
 
+  const upsertRemoteThread = useCallback((thread: ChatThreadSummary | null) => {
+    if (!thread) return;
+    setRemoteThreads((prev) => [
+      thread,
+      ...prev.filter((t) => t.id !== thread.id),
+    ]);
+  }, []);
+
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setRemoteThreads([]);
+      setThreadsLoading(false);
+      const firstLocal = localThreadsRef.current[0];
+      setActiveThreadId(firstLocal?.id ?? null);
+      setConversationThread(firstLocal?.messages ?? []);
+      return;
+    }
+
     let cancelled = false;
+    setThreadsLoading(true);
     (async () => {
       try {
         const token = await getIdToken();
         if (!token || cancelled) return;
-        const res = await fetch('/api/messages', {
+        const chatsRes = await fetch('/api/chats', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok || cancelled) return;
-        const data = await res.json();
-        if (Array.isArray(data.messages) && data.messages.length > 0 && !cancelled) {
-          setConversationThread((prev) => {
-            if (prev.length === 0) return data.messages;
-            const seenKeys = new Set(
-              data.messages.map((m: ConversationMessage) => `${m.role}:${m.text}`)
-            );
-            const unsavedLocal = prev.filter(
-              (m) => !m.callDivider && !seenKeys.has(`${m.role}:${m.text}`)
-            );
-            return [...data.messages, ...unsavedLocal].slice(-80);
-          });
+        if (!chatsRes.ok || cancelled) return;
+        const chatsData = await chatsRes.json();
+        const threads: ChatThreadSummary[] = Array.isArray(chatsData.threads)
+          ? chatsData.threads
+          : [];
+        if (cancelled) return;
+        setRemoteThreads(threads);
+
+        if (threads.length > 0) {
+          const latest = threads[0];
+          setActiveThreadId(latest.id);
+          const msgRes = await fetch(
+            `/api/chats/${encodeURIComponent(latest.id)}/messages`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (msgRes.ok && !cancelled) {
+            const msgData = await msgRes.json();
+            if (Array.isArray(msgData.messages)) {
+              setConversationThread(msgData.messages);
+            }
+          }
+        } else {
+          setActiveThreadId(null);
+          setConversationThread([]);
         }
       } catch {
-        // Keep local synced thread
+        // Keep current thread state on network hiccup
+      } finally {
+        if (!cancelled) {
+          setThreadsLoading(false);
+        }
       }
     })();
+
     return () => {
       cancelled = true;
     };
@@ -329,46 +535,66 @@ function VoiceCompanionApp() {
   const handleEndCall = useCallback(async () => {
     const result = endCall();
     if (result.transcript.length > 0) {
-      setConversationThread((prev) => [
-        ...prev,
-        {
-          id: `divider-${Date.now()}`,
-          role: 'assistant',
-          channel: 'call',
-          callDivider: true,
-          text: `Voice call · ${formatTimer(result.durationSeconds)}`,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
+      const divider: ConversationMessage = {
+        id: `divider-${Date.now()}`,
+        role: 'assistant',
+        channel: 'call',
+        callDivider: true,
+        text: `Voice call · ${formatTimer(result.durationSeconds)}`,
+        timestamp: new Date().toISOString(),
+      };
+      setConversationThread((prev) => [...prev, divider]);
 
-      try {
-        const token = await getIdToken();
-        if (token) {
-          void fetch('/api/messages/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              messages: result.transcript.map((entry, idx) => ({
-                id: `sync-${Date.now()}-${idx}`,
-                role: entry.role,
-                text: entry.text,
-                channel: 'call',
-                timestamp: entry.timestamp,
-              })),
-            }),
-          });
+      if (!user) {
+        const localId = activeThreadIdRef.current;
+        if (localId) {
+          upsertLocalThreadMessages(localId, (prev) => [...prev, divider]);
         }
-      } catch {
-        // Non-fatal sync
+      } else {
+        try {
+          const token = await getIdToken();
+          if (token) {
+            const syncRes = await fetch('/api/messages/sync', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                threadId: activeThreadIdRef.current,
+                messages: result.transcript.map((entry, idx) => ({
+                  id: `sync-${Date.now()}-${idx}`,
+                  role: entry.role,
+                  text: entry.text,
+                  channel: 'call',
+                  timestamp: entry.timestamp,
+                })),
+              }),
+            });
+            if (syncRes.ok) {
+              const syncData = await syncRes.json();
+              if (syncData.thread) {
+                setActiveThreadId(syncData.thread.id);
+                upsertRemoteThread(syncData.thread);
+              }
+            }
+          }
+        } catch {
+          // Non-fatal sync
+        }
       }
     }
 
     setLastCallPayload(result);
     await requestReflection(result);
-  }, [endCall, getIdToken, requestReflection]);
+  }, [
+    endCall,
+    getIdToken,
+    requestReflection,
+    user,
+    upsertLocalThreadMessages,
+    upsertRemoteThread,
+  ]);
 
   const handleSendChatMessage = useCallback(
     async (text: string) => {
@@ -379,16 +605,25 @@ function VoiceCompanionApp() {
         .filter((m) => !m.callDivider)
         .slice(-24);
 
-      setConversationThread((prev) => [
-        ...prev,
-        {
-          id: userMsgId,
-          role: 'user',
-          text,
-          channel: 'chat',
-          timestamp: nowIso,
-        },
-      ]);
+      const userEntry: ConversationMessage = {
+        id: userMsgId,
+        role: 'user',
+        text,
+        channel: 'chat',
+        timestamp: nowIso,
+      };
+
+      let guestThreadId = activeThreadIdRef.current;
+      if (!user) {
+        if (!guestThreadId) {
+          guestThreadId = `local-${Date.now()}`;
+          activeThreadIdRef.current = guestThreadId;
+          setActiveThreadId(guestThreadId);
+        }
+        upsertLocalThreadMessages(guestThreadId, (prev) => [...prev, userEntry]);
+      }
+
+      setConversationThread((prev) => [...prev, userEntry]);
       setIsSendingChat(true);
 
       try {
@@ -407,6 +642,7 @@ function VoiceCompanionApp() {
             message: text,
             history: historySnapshot,
             preScreening: preScreeningProfile,
+            threadId: user ? activeThreadIdRef.current : null,
           }),
         });
 
@@ -415,6 +651,7 @@ function VoiceCompanionApp() {
           reply?: string;
           timestamp?: string;
           crisis?: boolean;
+          thread?: ChatThreadSummary | null;
           error?: string;
         } = {};
         try {
@@ -441,16 +678,25 @@ function VoiceCompanionApp() {
           throw new Error('Received an empty reply. Please try sending again.');
         }
 
-        setConversationThread((prev) => [
-          ...prev,
-          {
-            id: `chat-${Date.now()}-a`,
-            role: 'assistant',
-            text: replyText,
-            channel: 'chat',
-            timestamp: data.timestamp || new Date().toISOString(),
-          },
-        ]);
+        const assistantEntry: ConversationMessage = {
+          id: `chat-${Date.now()}-a`,
+          role: 'assistant',
+          text: replyText,
+          channel: 'chat',
+          timestamp: data.timestamp || new Date().toISOString(),
+        };
+
+        setConversationThread((prev) => [...prev, assistantEntry]);
+
+        if (!user && guestThreadId) {
+          upsertLocalThreadMessages(guestThreadId, (prev) => [
+            ...prev,
+            assistantEntry,
+          ]);
+        } else if (user && data.thread) {
+          setActiveThreadId(data.thread.id);
+          upsertRemoteThread(data.thread);
+        }
       } catch (err: unknown) {
         setChatError(
           err instanceof Error ? err.message : 'Unable to send message.'
@@ -459,15 +705,124 @@ function VoiceCompanionApp() {
         setIsSendingChat(false);
       }
     },
-    [getIdToken, preScreeningProfile]
+    [
+      getIdToken,
+      preScreeningProfile,
+      user,
+      upsertLocalThreadMessages,
+      upsertRemoteThread,
+    ]
   );
+
+  const handleNewChat = useCallback(() => {
+    setChatError(null);
+    setActiveThreadId(null);
+    activeThreadIdRef.current = null;
+    setConversationThread([]);
+    setActiveMode('chat');
+  }, []);
+
+  const handleSelectThread = useCallback(
+    async (threadId: string) => {
+      setChatError(null);
+      setActiveThreadId(threadId);
+      activeThreadIdRef.current = threadId;
+      setActiveMode('chat');
+
+      if (!user) {
+        const found = localThreadsRef.current.find((t) => t.id === threadId);
+        setConversationThread(found?.messages ?? []);
+        return;
+      }
+
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const res = await fetch(
+          `/api/chats/${encodeURIComponent(threadId)}/messages`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        if (!res.ok) {
+          throw new Error('Could not load that conversation.');
+        }
+        const data = await res.json();
+        if (Array.isArray(data.messages)) {
+          setConversationThread(data.messages);
+        }
+      } catch (err: unknown) {
+        setChatError(
+          err instanceof Error ? err.message : 'Unable to load chat history.'
+        );
+      }
+    },
+    [user, getIdToken]
+  );
+
+  const handleDeleteThread = useCallback(
+    async (threadId: string) => {
+      if (!user) {
+        setLocalThreads((prev) => prev.filter((t) => t.id !== threadId));
+        if (activeThreadIdRef.current === threadId) {
+          setActiveThreadId(null);
+          setConversationThread([]);
+        }
+        return;
+      }
+
+      const token = await getIdToken();
+      if (!token) return;
+      const res = await fetch(`/api/chats/${encodeURIComponent(threadId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setRemoteThreads((prev) => prev.filter((t) => t.id !== threadId));
+        if (activeThreadIdRef.current === threadId) {
+          setActiveThreadId(null);
+          setConversationThread([]);
+        }
+      }
+    },
+    [user, getIdToken]
+  );
+
+  const handleClearAllChats = useCallback(async () => {
+    setChatError(null);
+    if (!user) {
+      setLocalThreads([]);
+      setActiveThreadId(null);
+      setConversationThread([]);
+      try {
+        window.localStorage.removeItem(LOCAL_THREADS_STORAGE_KEY);
+        window.localStorage.removeItem(LEGACY_THREAD_STORAGE_KEY);
+      } catch {
+        // Ignore storage restriction
+      }
+      return;
+    }
+
+    const token = await getIdToken();
+    if (!token) return;
+    const res = await fetch('/api/chats', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      setRemoteThreads([]);
+      setActiveThreadId(null);
+      setConversationThread([]);
+    }
+  }, [user, getIdToken]);
 
   const handleSwitchFromChatToCall = useCallback(() => {
     setActiveMode('call');
     if (callState === 'idle') {
       void startCall(
         preScreeningProfile,
-        conversationThreadRef.current.filter((m) => !m.callDivider)
+        conversationThreadRef.current.filter((m) => !m.callDivider),
+        activeThreadIdRef.current
       );
     }
   }, [callState, preScreeningProfile, startCall]);
@@ -490,6 +845,54 @@ function VoiceCompanionApp() {
             : 'Listening...'
           : 'Ready when you are';
 
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#0B0F19] text-slate-100 flex items-center justify-center">
+        <StillMindLogo size="lg" />
+      </div>
+    );
+  }
+
+  if (!user && !hasEnteredApp) {
+    return (
+      <>
+        <HomePage
+          authError={authError}
+          onSignIn={async () => {
+            const signedInUser = await signInWithGoogle();
+            if (signedInUser) {
+              setHasEnteredApp(true);
+            }
+          }}
+          onOpenEmailAuth={(tab) => {
+            setAuthModalTab(tab);
+            setAuthModalOpen(true);
+          }}
+          onContinueAsGuest={() => setHasEnteredApp(true)}
+        />
+        <AuthModal
+          open={authModalOpen}
+          initialTab={authModalTab}
+          onClose={() => setAuthModalOpen(false)}
+          onGoogleSignIn={signInWithGoogle}
+          onSignInWithEmail={signInWithEmail}
+          onRequestSignupOtp={requestSignupOtp}
+          onVerifySignupOtp={verifySignupOtp}
+          onRequestResetOtp={requestResetOtp}
+          onVerifyResetOtp={verifyResetOtp}
+          onSuccess={() => {
+            setAuthModalOpen(false);
+            setHasEnteredApp(true);
+          }}
+        />
+      </>
+    );
+  }
+
+  const sidebarThreads: ChatThreadSummary[] = user
+    ? remoteThreads
+    : localThreads.map(toThreadSummary);
+
   return (
     <div className="h-screen bg-[#0B0F19] text-slate-100 flex relative overflow-hidden">
       {/* Subtle midnight ambient gradient */}
@@ -501,55 +904,61 @@ function VoiceCompanionApp() {
         }}
       />
 
-      {/* Dedicated Left Memory Sidebar */}
-      <MemorySidebar
-        open={memorySidebarOpen}
-        onClose={() => setMemorySidebarOpen(false)}
+      {/* Dedicated Left Chat History Sidebar */}
+      <ChatHistorySidebar
+        open={chatSidebarOpen}
+        onClose={() => setChatSidebarOpen(false)}
         user={user}
-        getIdToken={getIdToken}
+        threads={sidebarThreads}
+        activeThreadId={activeThreadId}
+        loading={threadsLoading}
+        onSelectThread={handleSelectThread}
+        onNewChat={handleNewChat}
+        onDeleteThread={handleDeleteThread}
+        onClearAllChats={handleClearAllChats}
         onSignIn={signInWithGoogle}
-        onOpenAccount={() => {
+        onOpenReflections={() => {
+          setAccountSection('memory');
           setActiveMode('account');
-          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-            setMemorySidebarOpen(false);
-          }
-        }}
-        refreshKey={memoryRefreshKey}
-        onMemoriesCleared={() => {
-          setConversationThread([]);
-          try {
-            window.localStorage.removeItem(THREAD_STORAGE_KEY);
-          } catch {
-            // Ignore
-          }
         }}
       />
 
       {/* Main Content Shell */}
       <div className="relative z-10 flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Top Bar: Brand + Memory Toggle — Voice/Chat/Account Switch — Account Profile */}
+        {/* Top Bar: Brand + Chat History Toggle — Voice/Chat/Account Switch — Account Profile */}
         <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 sm:gap-6 shrink-0 border-b border-slate-800/60">
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setMemorySidebarOpen((prev) => !prev)}
+              onClick={() => setChatSidebarOpen((prev) => !prev)}
               aria-label={
-                memorySidebarOpen ? 'Hide Memory sidebar' : 'Show Memory sidebar'
+                chatSidebarOpen
+                  ? 'Hide Chat History sidebar'
+                  : 'Show Chat History sidebar'
               }
-              aria-expanded={memorySidebarOpen}
+              aria-expanded={chatSidebarOpen}
               className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                memorySidebarOpen
+                chatSidebarOpen
                   ? 'border-[#5EEAD4]/40 bg-[#5EEAD4]/10 text-[#99F6E4]'
                   : 'border-slate-800/90 bg-[#111726]/80 text-slate-300 hover:text-white hover:bg-[#161E31]'
               }`}
             >
               <PanelLeft className="w-4 h-4" />
-              <span className="hidden sm:inline">Memory</span>
+              <span className="hidden sm:inline">Chats</span>
             </button>
 
-            <span className="font-display text-xl font-medium tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-              StillMind
-            </span>
+            {!user ? (
+              <button
+                type="button"
+                onClick={() => setHasEnteredApp(false)}
+                title="Back to Home"
+                className="cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
+              >
+                <StillMindLogo size="sm" />
+              </button>
+            ) : (
+              <StillMindLogo size="sm" />
+            )}
           </div>
 
           {/* Unified Voice Call | Chat | Account Switch */}
@@ -629,6 +1038,7 @@ function VoiceCompanionApp() {
               preScreening={preScreeningProfile}
               isCallActive={isActiveCall}
               onSendMessage={handleSendChatMessage}
+              onNewChat={async () => handleNewChat()}
               onSwitchToCall={handleSwitchFromChatToCall}
             />
           </main>
@@ -637,8 +1047,21 @@ function VoiceCompanionApp() {
             <AccountSection
               user={user}
               profile={preScreeningProfile}
+              activeSection={accountSection}
+              onChangeSection={setAccountSection}
+              getIdToken={getIdToken}
+              memoryRefreshKey={memoryRefreshKey}
               onSignIn={signInWithGoogle}
-              onSignOut={signOutUser}
+              onOpenEmailAuth={(tab) => {
+                setAuthModalTab(tab);
+                setAuthModalOpen(true);
+              }}
+              onRequestPasswordOtp={requestAccountPasswordOtp}
+              onVerifySetPassword={verifyAccountSetPassword}
+              onSignOut={async () => {
+                await signOutUser();
+                setHasEnteredApp(false);
+              }}
               onSaveProfile={handleSaveProfile}
               onRetakeCheckIn={() => {
                 setOnboardingStep(3);
@@ -700,7 +1123,7 @@ function VoiceCompanionApp() {
               {liveCaption ||
                 (callState === 'connecting'
                   ? 'Connecting your quiet line...'
-                  : 'Speak naturally in Hinglish or English — I am listening.')}
+                  : 'Speak naturally in any language — I am listening.')}
             </p>
           ) : (
             <>
@@ -810,7 +1233,8 @@ function VoiceCompanionApp() {
               onClick={() =>
                 startCall(
                   preScreeningProfile,
-                  conversationThreadRef.current.filter((m) => !m.callDivider)
+                  conversationThreadRef.current.filter((m) => !m.callDivider),
+                  activeThreadIdRef.current
                 )
               }
               aria-label="Start Call"
@@ -878,6 +1302,22 @@ function VoiceCompanionApp() {
         isGenerating={isGeneratingReflection}
         onClose={() => setReflectionReport(null)}
         onSignInToSave={!user ? signInWithGoogle : undefined}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        initialTab={authModalTab}
+        onClose={() => setAuthModalOpen(false)}
+        onGoogleSignIn={signInWithGoogle}
+        onSignInWithEmail={signInWithEmail}
+        onRequestSignupOtp={requestSignupOtp}
+        onVerifySignupOtp={verifySignupOtp}
+        onRequestResetOtp={requestResetOtp}
+        onVerifyResetOtp={verifyResetOtp}
+        onSuccess={() => {
+          setAuthModalOpen(false);
+          setHasEnteredApp(true);
+        }}
       />
     </div>
   );

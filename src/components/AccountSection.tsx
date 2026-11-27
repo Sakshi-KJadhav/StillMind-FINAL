@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Check,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
   LogIn,
   LogOut,
+  MailCheck,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   UserCircle2,
   Volume2,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import type { AppAuthUser, OtpRequestResult } from '../context/AuthContext';
+import { ReflectionsMemorySection } from './ReflectionsMemorySection';
 import {
   COMPANION_NICKNAME_SUGGESTIONS,
   GENDER_OPTIONS,
@@ -23,10 +31,22 @@ import {
   type UserGender,
 } from '../shared/preScreening';
 
+export type AccountSectionTab = 'profile' | 'memory';
+
 interface AccountSectionProps {
-  user: User | null;
+  user: AppAuthUser | null;
   profile: PreScreeningProfile | null;
-  onSignIn: () => Promise<User | null>;
+  activeSection: AccountSectionTab;
+  onChangeSection: (section: AccountSectionTab) => void;
+  getIdToken: () => Promise<string | null>;
+  memoryRefreshKey: number;
+  onSignIn: () => Promise<AppAuthUser | null>;
+  onOpenEmailAuth: (tab: 'signin' | 'signup') => void;
+  onRequestPasswordOtp: () => Promise<OtpRequestResult>;
+  onVerifySetPassword: (params: {
+    otp: string;
+    newPassword: string;
+  }) => Promise<void>;
   onSignOut: () => Promise<void>;
   onSaveProfile: (profile: PreScreeningProfile) => void;
   onRetakeCheckIn: () => void;
@@ -35,7 +55,14 @@ interface AccountSectionProps {
 export function AccountSection({
   user,
   profile,
+  activeSection,
+  onChangeSection,
+  getIdToken,
+  memoryRefreshKey,
   onSignIn,
+  onOpenEmailAuth,
+  onRequestPasswordOtp,
+  onVerifySetPassword,
   onSignOut,
   onSaveProfile,
   onRetakeCheckIn,
@@ -81,6 +108,20 @@ export function AccountSection({
 
   const [savedNotice, setSavedNotice] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpPreview, setOtpPreview] = useState<string | null>(null);
+  const [otpDelivery, setOtpDelivery] = useState<'email' | 'preview' | null>(
+    null
+  );
+  const [otpCode, setOtpCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState(false);
 
   useEffect(() => {
     setPreferredName(
@@ -171,31 +212,91 @@ export function AccountSection({
 
   return (
     <div className="w-full max-w-3xl mx-auto py-4 sm:py-6 px-2 sm:px-4">
-      <div className="mb-8">
-        <h1 className="font-display text-2xl sm:text-3xl font-medium text-slate-100 tracking-tight text-balance">
-          Account &amp; Profile
-        </h1>
-        <p className="text-sm text-slate-400 mt-1.5">
-          Manage your sign-in account, pseudonymous identity, and AI companion
-          preferences.
-        </p>
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-medium text-slate-100 tracking-tight text-balance">
+            Account
+          </h1>
+          <p className="text-sm text-slate-400 mt-1.5">
+            Manage your profile, security, and saved post-call reflections &amp;
+            long-term memory.
+          </p>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Account sections"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#111726]/95 border border-slate-800/90 shrink-0 self-start sm:self-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'profile'}
+            onClick={() => onChangeSection('profile')}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeSection === 'profile'
+                ? 'bg-[#A78BFA] text-[#0B0F19] font-semibold'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <UserCircle2 className="w-3.5 h-3.5" />
+            <span>Profile &amp; Security</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'memory'}
+            onClick={() => onChangeSection('memory')}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeSection === 'memory'
+                ? 'bg-[#5EEAD4] text-[#0B0F19] font-semibold'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Reflections &amp; Memory</span>
+          </button>
+        </div>
       </div>
 
-      {/* Section 1: Google Account Sync */}
-      <section className="pb-7 mb-7 border-b border-slate-800/80">
+      {activeSection === 'memory' ? (
+        <ReflectionsMemorySection
+          user={user}
+          getIdToken={getIdToken}
+          refreshKey={memoryRefreshKey}
+          onSignIn={onSignIn}
+          onOpenEmailAuth={onOpenEmailAuth}
+        />
+      ) : (
+        <>
+
+      {/* Section 1: Account Sync, Password & OTP Verification */}
+      <section className="pb-7 mb-7 border-b border-slate-800/80 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
             <div className="w-11 h-11 rounded-full bg-[#151D31] border border-slate-800 flex items-center justify-center shrink-0 text-[#A78BFA]">
               <UserCircle2 className="w-6 h-6" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-slate-100">
-                {user ? 'Google Account Connected' : 'Guest Mode (Local Only)'}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-100">
+                  {user
+                    ? user.provider === 'password'
+                      ? 'Password & OTP Account Connected'
+                      : 'Google Account Connected'
+                    : 'Guest Mode (Local Only)'}
+                </h2>
+                {user?.emailVerified && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5EEAD4]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Verified</span>
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-400 mt-0.5 truncate">
                 {user
                   ? user.email || 'Signed in for cross-session memory sync'
-                  : 'Sign in with Google to back up chat sync and session memories privately.'}
+                  : 'Sign in with Email, Password & OTP or Google to back up chat sync and session memories privately.'}
               </p>
               <p className="text-[11px] text-slate-500 mt-1">
                 Your companion still addresses you strictly by your chosen
@@ -214,16 +315,281 @@ export function AccountSection({
               <span>Sign Out</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Sign in with Google</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onOpenEmailAuth('signup')}
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[#A78BFA]/50 bg-[#121827] hover:bg-slate-800/80 text-xs font-medium text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#A78BFA]" />
+                <span>Set Password &amp; OTP</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign in with Google</span>
+              </button>
+            </div>
           )}
         </div>
+
+        {/* Password Set & OTP Verification Management for Signed-In Accounts */}
+        {user && (
+          <div className="rounded-2xl bg-[#101626] border border-slate-800/90 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#5EEAD4]" />
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Password &amp; OTP Verification
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-400 mt-1">
+                  {user.hasPassword
+                    ? 'A StillMind password is set for your email. Verify a 6-digit OTP to update it anytime.'
+                    : 'No password set yet. Verify a 6-digit OTP to set a password so you can also sign in with email & password.'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPasswordPanelOpen((v) => !v);
+                  setPasswordError(null);
+                  setPasswordSuccess(false);
+                }}
+                className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-xl border border-slate-700/80 bg-[#141C2F] hover:border-[#A78BFA]/60 text-xs font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[#A78BFA]" />
+                <span>
+                  {passwordPanelOpen
+                    ? 'Close'
+                    : user.hasPassword
+                      ? 'Change Password'
+                      : 'Set Password'}
+                </span>
+              </button>
+            </div>
+
+            {passwordSuccess && (
+              <div className="flex items-center gap-2 text-xs font-medium text-[#5EEAD4]">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  OTP verified and password saved. You can now sign in with
+                  your email and password anytime.
+                </span>
+              </div>
+            )}
+
+            {passwordPanelOpen && (
+              <div className="pt-3 border-t border-slate-800/80 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-slate-300">
+                    Step 1: Send a 6-digit OTP to{' '}
+                    <span className="font-medium text-slate-100">
+                      {user.email}
+                    </span>
+                  </p>
+                  <button
+                    type="button"
+                    disabled={passwordBusy}
+                    onClick={async () => {
+                      setPasswordBusy(true);
+                      setPasswordError(null);
+                      setPasswordSuccess(false);
+                      try {
+                        const res = await onRequestPasswordOtp();
+                        setOtpSent(true);
+                        setOtpDelivery(res.delivery);
+                        setOtpPreview(res.previewOtp ?? null);
+                      } catch (err: unknown) {
+                        setPasswordError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Failed to send verification OTP.'
+                        );
+                      } finally {
+                        setPasswordBusy(false);
+                      }
+                    }}
+                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#5EEAD4]/15 hover:bg-[#5EEAD4]/25 border border-[#5EEAD4]/40 text-xs font-semibold text-[#99F6E4] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <MailCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {passwordBusy
+                        ? 'Sending...'
+                        : otpSent
+                          ? 'Resend 6-Digit OTP'
+                          : 'Send 6-Digit OTP'}
+                    </span>
+                  </button>
+                </div>
+
+                {otpSent && (
+                  <div className="space-y-3.5">
+                    <div className="rounded-xl bg-[#0B0F19] border border-slate-800 p-3 text-xs text-slate-300">
+                      <span>
+                        {otpDelivery === 'email'
+                          ? `We emailed a 6-digit verification code to ${user.email}.`
+                          : 'Preview OTP ready for your verified session:'}
+                      </span>
+                      {otpPreview && (
+                        <span className="ml-2 font-mono font-semibold text-[#5EEAD4] tracking-widest">
+                          {otpPreview}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor="account-otp-code"
+                          className="block text-xs font-medium text-slate-300 mb-1.5"
+                        >
+                          6-Digit OTP
+                        </label>
+                        <input
+                          id="account-otp-code"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={otpCode}
+                          onChange={(e) => {
+                            setOtpCode(
+                              e.target.value.replace(/\D/g, '').slice(0, 6)
+                            );
+                            setPasswordError(null);
+                          }}
+                          placeholder="123456"
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0B0F19] border border-slate-800 text-center font-mono tracking-[0.3em] text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-[#5EEAD4]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="account-new-password"
+                          className="block text-xs font-medium text-slate-300 mb-1.5"
+                        >
+                          New Password
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="account-new-password"
+                            type={showNewPassword ? 'text' : 'password'}
+                            value={newPassword}
+                            onChange={(e) => {
+                              setNewPassword(e.target.value);
+                              setPasswordError(null);
+                            }}
+                            placeholder="Min 8 chars + number"
+                            className="w-full min-h-[44px] pl-3.5 pr-10 py-2 rounded-xl bg-[#0B0F19] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#A78BFA]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword((v) => !v)}
+                            aria-label={
+                              showNewPassword ? 'Hide password' : 'Show password'
+                            }
+                            className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            {showNewPassword ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="account-confirm-password"
+                          className="block text-xs font-medium text-slate-300 mb-1.5"
+                        >
+                          Confirm Password
+                        </label>
+                        <input
+                          id="account-confirm-password"
+                          type={showNewPassword ? 'text' : 'password'}
+                          value={confirmNewPassword}
+                          onChange={(e) => {
+                            setConfirmNewPassword(e.target.value);
+                            setPasswordError(null);
+                          }}
+                          placeholder="Re-enter password"
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0B0F19] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#A78BFA]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-[11px] text-slate-400">
+                        Use at least 8 characters with a letter and a number or
+                        symbol.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={passwordBusy}
+                        onClick={async () => {
+                          setPasswordError(null);
+                          if (!/^\d{6}$/.test(otpCode.trim())) {
+                            setPasswordError(
+                              'Please enter the 6-digit verification code.'
+                            );
+                            return;
+                          }
+                          if (newPassword !== confirmNewPassword) {
+                            setPasswordError('Passwords do not match.');
+                            return;
+                          }
+                          setPasswordBusy(true);
+                          try {
+                            await onVerifySetPassword({
+                              otp: otpCode.trim(),
+                              newPassword,
+                            });
+                            setPasswordSuccess(true);
+                            setPasswordPanelOpen(false);
+                            setOtpSent(false);
+                            setOtpCode('');
+                            setOtpPreview(null);
+                            setNewPassword('');
+                            setConfirmNewPassword('');
+                          } catch (err: unknown) {
+                            setPasswordError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Could not update password.'
+                            );
+                          } finally {
+                            setPasswordBusy(false);
+                          }
+                        }}
+                        className="min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-[#A78BFA] hover:bg-[#B79CFF] disabled:opacity-60 text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>
+                          {passwordBusy
+                            ? 'Verifying...'
+                            : 'Verify OTP & Save Password'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {passwordError && (
+                  <p role="alert" className="text-xs text-rose-300">
+                    {passwordError}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       <form onSubmit={handleSubmit} className="space-y-8">
@@ -575,6 +941,8 @@ export function AccountSection({
           </div>
         </div>
       </form>
+        </>
+      )}
     </div>
   );
 }
