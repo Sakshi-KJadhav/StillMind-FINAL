@@ -56,9 +56,12 @@ export function ReflectionsMemorySection({
     setError(null);
     try {
       const token = await getIdToken();
-      if (!token) return;
       const res = await fetch('/api/sessions', {
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
       });
       if (!res.ok) {
         throw new Error('Could not load saved reflections.');
@@ -94,12 +97,13 @@ export function ReflectionsMemorySection({
     }
     try {
       const token = await getIdToken();
-      if (!token) return;
       const res = await fetch('/api/sessions/search', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({ query: trimmed }),
       });
@@ -118,10 +122,13 @@ export function ReflectionsMemorySection({
   const handleDeleteOne = async (id: number) => {
     try {
       const token = await getIdToken();
-      if (!token) return;
       const res = await fetch(`/api/sessions/${id}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
       });
       if (res.ok) {
         setSessions((prev) => prev.filter((s) => s.id !== id));
@@ -136,10 +143,13 @@ export function ReflectionsMemorySection({
     setError(null);
     try {
       const token = await getIdToken();
-      if (!token) return;
       const res = await fetch('/api/sessions', {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
       });
       if (!res.ok) throw new Error('Could not delete reflection memories.');
       setSessions([]);

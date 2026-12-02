@@ -350,9 +350,19 @@ export function HomePage({
               </div>
 
               {authError && (
-                <p role="alert" className="mt-4 text-xs text-rose-700 dark:text-rose-300">
-                  {authError}
-                </p>
+                <div
+                  role="alert"
+                  className="mt-4 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 space-y-1.5"
+                >
+                  <p>{authError}</p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenEmailAuth('signin')}
+                    className="font-semibold text-violet-700 dark:text-[#A78BFA] underline underline-offset-4 cursor-pointer"
+                  >
+                    Use Password or Create Account (OTP) →
+                  </button>
+                </div>
               )}
 
               <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-400">
@@ -775,6 +785,14 @@ export function HomePage({
               </button>
             </div>
           </div>
+          {authError && (
+            <p
+              role="alert"
+              className="mt-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {authError}
+            </p>
+          )}
         </section>
       </main>
 

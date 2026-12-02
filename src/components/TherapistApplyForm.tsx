@@ -95,6 +95,7 @@ export function TherapistApplyForm({
       const idToken = await getIdToken();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       };
       if (idToken) {
         headers.Authorization = `Bearer ${idToken}`;
@@ -102,6 +103,7 @@ export function TherapistApplyForm({
 
       const res = await fetch('/api/therapists/apply', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           fullName,

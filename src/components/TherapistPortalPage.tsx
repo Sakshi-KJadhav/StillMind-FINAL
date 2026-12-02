@@ -70,8 +70,12 @@ export function TherapistPortalPage({
     try {
       const headers: Record<string, string> = {
         'X-Therapist-Token': therapistToken,
+        'X-Requested-With': 'XMLHttpRequest',
       };
-      const res = await fetch('/api/therapists/me', { headers });
+      const res = await fetch('/api/therapists/me', {
+        credentials: 'include',
+        headers,
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to load Therapist Desk.');
@@ -79,7 +83,10 @@ export function TherapistPortalPage({
       setMyProfile(data.therapist ?? null);
 
       if (data.therapist) {
-        const incRes = await fetch('/api/therapists/me/incoming', { headers });
+        const incRes = await fetch('/api/therapists/me/incoming', {
+          credentials: 'include',
+          headers,
+        });
         if (incRes.ok) {
           const incData = await incRes.json();
           setIncomingCalls(
@@ -170,9 +177,11 @@ export function TherapistPortalPage({
     try {
       const res = await fetch('/api/therapists/me/availability', {
         method: 'PATCH',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Therapist-Token': therapistToken,
+          'X-Requested-With': 'XMLHttpRequest',
         },
         body: JSON.stringify(patch),
       });

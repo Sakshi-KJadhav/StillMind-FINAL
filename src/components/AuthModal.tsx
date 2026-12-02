@@ -22,6 +22,7 @@ interface AuthModalProps {
   open: boolean;
   initialTab?: AuthModalTab;
   googleAuthError?: string | null;
+  emailOtpConfigured?: boolean;
   onClearAuthError?: () => void;
   onClose: () => void;
   onGoogleSignIn: () => Promise<AppAuthUser | null>;
@@ -51,6 +52,7 @@ export function AuthModal({
   open,
   initialTab = 'signin',
   googleAuthError = null,
+  emailOtpConfigured = true,
   onClearAuthError,
   onClose,
   onGoogleSignIn,
@@ -234,6 +236,7 @@ export function AuthModal({
     e.preventDefault();
     if (busy) return;
     setError(null);
+    setErrorCode(null);
     setBusy(true);
     try {
       const res = await onRequestResetOtp(email);
@@ -242,6 +245,7 @@ export function AuthModal({
       setPreviewOtp(res.previewOtp ?? null);
       setResendCooldown(30);
     } catch (err: unknown) {
+      setErrorCode(err instanceof AuthRequestError ? (err.code ?? null) : null);
       setError(
         err instanceof Error ? err.message : 'Could not send reset OTP.'
       );
@@ -461,15 +465,25 @@ export function AuthModal({
                   <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                     {error}
                   </p>
-                  {errorCode === 'NO_PASSWORD_SET' && (
-                    <button
-                      type="button"
-                      onClick={() => switchTab('reset')}
-                      className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
-                    >
-                      Set a password via 6-digit OTP →
-                    </button>
-                  )}
+                  {errorCode === 'NO_PASSWORD_SET' &&
+                    (emailOtpConfigured ? (
+                      <button
+                        type="button"
+                        onClick={() => switchTab('reset')}
+                        className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                      >
+                        Set a password via 6-digit OTP →
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleGoogleClick()}
+                        className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                      >
+                        Sign in with Google now →
+                      </button>
+                    ))}
                 </div>
               )}
 
@@ -601,15 +615,25 @@ export function AuthModal({
                   <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                     {error}
                   </p>
-                  {errorCode === 'ACCOUNT_EXISTS_GOOGLE' && (
-                    <button
-                      type="button"
-                      onClick={() => switchTab('reset')}
-                      className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
-                    >
-                      Set password via 6-digit OTP →
-                    </button>
-                  )}
+                  {errorCode === 'ACCOUNT_EXISTS_GOOGLE' &&
+                    (emailOtpConfigured ? (
+                      <button
+                        type="button"
+                        onClick={() => switchTab('reset')}
+                        className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                      >
+                        Set password via 6-digit OTP →
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleGoogleClick()}
+                        className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                      >
+                        Sign in with Google now →
+                      </button>
+                    ))}
                   {errorCode === 'ACCOUNT_EXISTS_PASSWORD' && (
                     <div className="flex flex-wrap items-center gap-3 text-xs">
                       <button
@@ -619,16 +643,35 @@ export function AuthModal({
                       >
                         Go to Login
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => switchTab('reset')}
-                        className="font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
-                      >
-                        Reset Password via OTP
-                      </button>
+                      {emailOtpConfigured ? (
+                        <button
+                          type="button"
+                          onClick={() => switchTab('reset')}
+                          className="font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                        >
+                          Reset Password via OTP
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleGoogleClick()}
+                          className="font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                        >
+                          Sign in with Google
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
+              )}
+              {googleAuthError && (
+                <p
+                  role="alert"
+                  className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
+                >
+                  {googleAuthError}
+                </p>
               )}
 
               <button
@@ -735,208 +778,253 @@ export function AuthModal({
           </form>
         )}
 
-        {/* Forgot Password Tab (Sends 6-Digit OTP to Email Account) */}
+        {/* Forgot Password Tab (Sends 6-Digit OTP to Email Account or Directs Google Accounts) */}
         {tab === 'reset' && (
-          <form
-            onSubmit={
-              otpRequested ? handleVerifyResetSubmit : handleRequestResetOtp
-            }
-            className="space-y-4"
-          >
-            <div>
-              <label
-                htmlFor="auth-reset-email"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                Registered Email Address
-              </label>
-              <input
-                id="auth-reset-email"
-                type="email"
-                required
-                disabled={otpRequested}
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  setError(null);
-                }}
-                placeholder="you@example.com"
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
-              />
-            </div>
-
-            {otpRequested && (
-              <>
-                <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
-                  <div className="flex items-center gap-2 font-medium text-teal-700 dark:text-[#5EEAD4]">
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>
-                      {deliveryMode === 'email'
-                        ? `6-digit OTP sent to ${email}`
-                        : `Preview OTP ready for ${email}`}
-                    </span>
-                  </div>
-                  {previewOtp && (
-                    <div className="pt-1 text-slate-700 dark:text-slate-300">
-                      Preview OTP code:{' '}
-                      <span className="font-mono font-semibold text-slate-950 dark:text-white tracking-widest">
-                        {previewOtp}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="auth-reset-otp"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    Enter 6-Digit OTP Code
-                  </label>
-                  <input
-                    id="auth-reset-otp"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    value={otp}
-                    onChange={(e) => {
-                      setOtp(e.target.value.replace(/\D/g, '').slice(0, 6));
-                      setError(null);
-                    }}
-                    placeholder="123456"
-                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-center font-mono text-lg tracking-[0.35em] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-teal-600 dark:focus:border-[#5EEAD4]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="auth-reset-password"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    New Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="auth-reset-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        setError(null);
-                      }}
-                      placeholder="At least 8 characters"
-                      className="w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={
-                        showPassword ? 'Hide password' : 'Show password'
-                      }
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      {showPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                  <div className="mt-2 space-y-1 text-[11px]">
-                    <div
-                      className={`flex items-center gap-1.5 ${
-                        hasMinLength
-                          ? 'text-teal-700 dark:text-[#5EEAD4]'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>At least 8 characters</span>
-                    </div>
-                    <div
-                      className={`flex items-center gap-1.5 ${
-                        hasLetterAndSymbolOrNum
-                          ? 'text-teal-700 dark:text-[#5EEAD4]'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Includes a letter plus a number or symbol</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="auth-reset-confirm"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    Confirm New Password
-                  </label>
-                  <input
-                    id="auth-reset-confirm"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    value={confirmPassword}
-                    onChange={(e) => {
-                      setConfirmPassword(e.target.value);
-                      setError(null);
-                    }}
-                    placeholder="Re-enter new password"
-                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
-                  />
-                </div>
-              </>
+          <div className="space-y-4">
+            {!emailOtpConfigured && !otpRequested && (
+              <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p>
+                  Email delivery for password-reset OTPs is not enabled on this
+                  live server yet. If your account is linked to Google, sign in
+                  with Google below—then set or change your password anytime in{' '}
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                    Account → Profile &amp; Security
+                  </span>
+                  .
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleGoogleClick}
+                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-teal-300 bg-teal-50/70 hover:bg-teal-100/70 text-slate-900 dark:border-[#5EEAD4]/40 dark:bg-[#0D1322] dark:hover:bg-slate-800/70 dark:text-slate-100 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+                  <span>Sign in with Google directly</span>
+                </button>
+              </div>
             )}
 
-            {error && (
+            {googleAuthError && (
               <p
                 role="alert"
-                className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
+                className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
               >
-                {error}
+                {googleAuthError}
               </p>
             )}
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] disabled:opacity-60 font-semibold text-sm transition-colors cursor-pointer"
+            <form
+              onSubmit={
+                otpRequested ? handleVerifyResetSubmit : handleRequestResetOtp
+              }
+              className="space-y-4"
             >
-              <MailCheck className="w-4 h-4" />
-              <span>
-                {busy
-                  ? 'Please wait...'
-                  : otpRequested
-                    ? 'Verify OTP & Reset Password'
-                    : 'Send Reset OTP to Email'}
-              </span>
-            </button>
+              <div>
+                <label
+                  htmlFor="auth-reset-email"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  Registered Email Address
+                </label>
+                <input
+                  id="auth-reset-email"
+                  type="email"
+                  required
+                  disabled={otpRequested}
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setError(null);
+                  }}
+                  placeholder="you@example.com"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                />
+              </div>
 
-            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 pt-1">
-              <button
-                type="button"
-                onClick={() => switchTab('signin')}
-                className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
-              >
-                Back to Login
-              </button>
               {otpRequested && (
+                <>
+                  <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
+                    <div className="flex items-center gap-2 font-medium text-teal-700 dark:text-[#5EEAD4]">
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>
+                        {deliveryMode === 'email'
+                          ? `6-digit OTP sent to ${email}`
+                          : `Preview OTP ready for ${email}`}
+                      </span>
+                    </div>
+                    {previewOtp && (
+                      <div className="pt-1 text-slate-700 dark:text-slate-300">
+                        Preview OTP code:{' '}
+                        <span className="font-mono font-semibold text-slate-950 dark:text-white tracking-widest">
+                          {previewOtp}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-reset-otp"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Enter 6-Digit OTP Code
+                    </label>
+                    <input
+                      id="auth-reset-otp"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={otp}
+                      onChange={(e) => {
+                        setOtp(e.target.value.replace(/\D/g, '').slice(0, 6));
+                        setError(null);
+                      }}
+                      placeholder="123456"
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-center font-mono text-lg tracking-[0.35em] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-teal-600 dark:focus:border-[#5EEAD4]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-reset-password"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="auth-reset-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          setError(null);
+                        }}
+                        placeholder="At least 8 characters"
+                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={
+                          showPassword ? 'Hide password' : 'Show password'
+                        }
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                    <div className="mt-2 space-y-1 text-[11px]">
+                      <div
+                        className={`flex items-center gap-1.5 ${
+                          hasMinLength
+                            ? 'text-teal-700 dark:text-[#5EEAD4]'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>At least 8 characters</span>
+                      </div>
+                      <div
+                        className={`flex items-center gap-1.5 ${
+                          hasLetterAndSymbolOrNum
+                            ? 'text-teal-700 dark:text-[#5EEAD4]'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Includes a letter plus a number or symbol</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-reset-confirm"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="auth-reset-confirm"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        setError(null);
+                      }}
+                      placeholder="Re-enter new password"
+                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                    />
+                  </div>
+                </>
+              )}
+
+              {error && (
+                <div role="alert" className="space-y-2">
+                  <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                    {error}
+                  </p>
+                  {errorCode === 'EMAIL_DELIVERY_UNCONFIGURED' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleGoogleClick}
+                      className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                    >
+                      Sign in with Google instead →
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {emailOtpConfigured || otpRequested ? (
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] disabled:opacity-60 font-semibold text-sm transition-colors cursor-pointer"
+                >
+                  <MailCheck className="w-4 h-4" />
+                  <span>
+                    {busy
+                      ? 'Please wait...'
+                      : otpRequested
+                        ? 'Verify OTP & Reset Password'
+                        : 'Send Reset OTP to Email'}
+                  </span>
+                </button>
+              ) : null}
+
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 pt-1">
                 <button
                   type="button"
-                  disabled={busy || resendCooldown > 0}
-                  onClick={(e) => void handleRequestResetOtp(e)}
-                  className="text-teal-700 hover:text-teal-900 dark:text-[#5EEAD4] dark:hover:text-[#99F6E4] disabled:text-slate-400 dark:disabled:text-slate-500 transition-colors cursor-pointer"
+                  onClick={() => switchTab('signin')}
+                  className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
                 >
-                  {resendCooldown > 0
-                    ? `Resend in ${resendCooldown}s`
-                    : 'Resend OTP'}
+                  Back to Login
                 </button>
-              )}
-            </div>
-          </form>
+                {otpRequested && (
+                  <button
+                    type="button"
+                    disabled={busy || resendCooldown > 0}
+                    onClick={(e) => void handleRequestResetOtp(e)}
+                    className="text-teal-700 hover:text-teal-900 dark:text-[#5EEAD4] dark:hover:text-[#99F6E4] disabled:text-slate-400 dark:disabled:text-slate-500 transition-colors cursor-pointer"
+                  >
+                    {resendCooldown > 0
+                      ? `Resend in ${resendCooldown}s`
+                      : 'Resend OTP'}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
         )}
       </div>
     </div>

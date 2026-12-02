@@ -157,6 +157,27 @@ app.get('/api/auth/me', requireAuth, (req: AuthRequest, res) => {
   });
 });
 
+// Quiet session hydration check (returns 200 even when logged out)
+app.get('/api/auth/session', optionalAuth, (req: AuthRequest, res) => {
+  if (!req.dbUser) {
+    return res.json({ authenticated: false, user: null });
+  }
+  const dbUser = req.dbUser;
+  return res.json({
+    authenticated: true,
+    user: {
+      uid: dbUser.uid,
+      email: dbUser.email,
+      displayName: dbUser.displayName,
+      emailVerified: dbUser.emailVerified,
+      hasPassword: dbUser.hasPassword,
+    },
+    ...(req.authSource === 'cookie' && req.sessionToken?.startsWith('sm2.')
+      ? { token: req.sessionToken }
+      : {}),
+  });
+});
+
 // Sign out and revoke persistent DB session + HttpOnly cookie
 app.post('/api/auth/logout', async (req, res) => {
   try {
@@ -468,8 +489,9 @@ app.post('/api/auth/reset/request-otp', async (req, res) => {
     const emailConfigured = isEmailDeliveryConfigured();
     if (!emailConfigured && process.env.NODE_ENV === 'production') {
       return res.status(400).json({
+        code: 'EMAIL_DELIVERY_UNCONFIGURED',
         error:
-          'Password reset emails require RESEND_API_KEY or SMTP credentials in Settings > Secrets. If you have Google linked, sign in with Google to update your password in Account & Profile.',
+          'Password reset emails are not configured on this server yet (add RESEND_API_KEY or SMTP credentials in Settings > Secrets). If your email is linked to Google, click Sign in with Google to access your account and update your password inside Account.',
       });
     }
 

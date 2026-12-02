@@ -118,11 +118,13 @@ export function TherapistsHub({
       const idToken = await getIdToken();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
 
       const res = await fetch('/api/therapist-connections', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           therapistId: therapist.id,

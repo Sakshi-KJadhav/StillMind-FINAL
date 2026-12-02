@@ -87,6 +87,7 @@ function VoiceCompanionApp() {
     user,
     loading,
     authError,
+    emailOtpConfigured,
     clearAuthError,
     signInWithGoogle,
     signInWithEmail,
@@ -246,12 +247,13 @@ function VoiceCompanionApp() {
       if (!user) return;
       try {
         const token = await getIdToken();
-        if (!token) return;
         await fetch('/api/users/reflection-consent', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({ accepted }),
         });
@@ -382,6 +384,7 @@ function VoiceCompanionApp() {
         const token = await getIdToken();
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
         };
         if (token) {
           headers.Authorization = `Bearer ${token}`;
@@ -389,6 +392,7 @@ function VoiceCompanionApp() {
 
         const res = await fetch('/api/sessions/reflect', {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload),
         });
@@ -469,9 +473,14 @@ function VoiceCompanionApp() {
     (async () => {
       try {
         const token = await getIdToken();
-        if (!token || cancelled) return;
+        if (cancelled) return;
+        const authHeaders: Record<string, string> = {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        };
         const chatsRes = await fetch('/api/chats', {
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'include',
+          headers: authHeaders,
         });
         if (!chatsRes.ok || cancelled) return;
         const chatsData = await chatsRes.json();
@@ -486,7 +495,10 @@ function VoiceCompanionApp() {
           setActiveThreadId(latest.id);
           const msgRes = await fetch(
             `/api/chats/${encodeURIComponent(latest.id)}/messages`,
-            { headers: { Authorization: `Bearer ${token}` } }
+            {
+              credentials: 'include',
+              headers: authHeaders,
+            }
           );
           if (msgRes.ok && !cancelled) {
             const msgData = await msgRes.json();
@@ -527,30 +539,30 @@ function VoiceCompanionApp() {
 
       try {
         const token = await getIdToken();
-        if (token) {
-          const syncRes = await fetch('/api/messages/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              threadId: activeThreadIdRef.current,
-              messages: result.transcript.map((entry, idx) => ({
-                id: `sync-${Date.now()}-${idx}`,
-                role: entry.role,
-                text: entry.text,
-                channel: 'call',
-                timestamp: entry.timestamp,
-              })),
-            }),
-          });
-          if (syncRes.ok) {
-            const syncData = await syncRes.json();
-            if (syncData.thread) {
-              setActiveThreadId(syncData.thread.id);
-              upsertRemoteThread(syncData.thread);
-            }
+        const syncRes = await fetch('/api/messages/sync', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            threadId: activeThreadIdRef.current,
+            messages: result.transcript.map((entry, idx) => ({
+              id: `sync-${Date.now()}-${idx}`,
+              role: entry.role,
+              text: entry.text,
+              channel: 'call',
+              timestamp: entry.timestamp,
+            })),
+          }),
+        });
+        if (syncRes.ok) {
+          const syncData = await syncRes.json();
+          if (syncData.thread) {
+            setActiveThreadId(syncData.thread.id);
+            upsertRemoteThread(syncData.thread);
           }
         }
       } catch {
@@ -596,15 +608,13 @@ function VoiceCompanionApp() {
 
       try {
         const token = await getIdToken();
-        if (!token) {
-          throw new Error('Please log in to continue chatting.');
-        }
-
         const res = await fetch('/api/chat', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({
             message: text,
@@ -694,11 +704,14 @@ function VoiceCompanionApp() {
 
       try {
         const token = await getIdToken();
-        if (!token) return;
         const res = await fetch(
           `/api/chats/${encodeURIComponent(threadId)}/messages`,
           {
-            headers: { Authorization: `Bearer ${token}` },
+            credentials: 'include',
+            headers: {
+              'X-Requested-With': 'XMLHttpRequest',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
           }
         );
         if (!res.ok) {
@@ -721,10 +734,13 @@ function VoiceCompanionApp() {
     async (threadId: string) => {
       if (!user) return;
       const token = await getIdToken();
-      if (!token) return;
       const res = await fetch(`/api/chats/${encodeURIComponent(threadId)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
       });
       if (res.ok) {
         setRemoteThreads((prev) => prev.filter((t) => t.id !== threadId));
@@ -741,10 +757,13 @@ function VoiceCompanionApp() {
     setChatError(null);
     if (!user) return;
     const token = await getIdToken();
-    if (!token) return;
     const res = await fetch('/api/chats', {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
     });
     if (res.ok) {
       setRemoteThreads([]);
@@ -834,6 +853,7 @@ function VoiceCompanionApp() {
           open={authModalOpen}
           initialTab={authModalTab}
           googleAuthError={authError}
+          emailOtpConfigured={emailOtpConfigured}
           onClearAuthError={clearAuthError}
           onClose={() => {
             clearAuthError();
@@ -1347,6 +1367,7 @@ function VoiceCompanionApp() {
         open={authModalOpen}
         initialTab={authModalTab}
         googleAuthError={authError}
+        emailOtpConfigured={emailOtpConfigured}
         onClearAuthError={clearAuthError}
         onClose={() => {
           clearAuthError();

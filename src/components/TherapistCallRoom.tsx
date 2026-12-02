@@ -380,6 +380,7 @@ export function TherapistCallRoom({
       const idToken = await getIdToken();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
       if (therapistToken) headers['X-Therapist-Token'] = therapistToken;
@@ -399,6 +400,7 @@ export function TherapistCallRoom({
         `/api/therapist-connections/${encodeURIComponent(connection.roomCode)}/end`,
         {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify({ durationSeconds: elapsedSeconds }),
         }

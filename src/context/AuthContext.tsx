@@ -44,6 +44,7 @@ interface AuthContextValue {
   user: AppAuthUser | null;
   loading: boolean;
   authError: string | null;
+  emailOtpConfigured: boolean;
   clearAuthError: () => void;
   signInWithGoogle: () => Promise<AppAuthUser | null>;
   signInWithEmail: (
@@ -143,6 +144,15 @@ function formatFirebaseAuthError(err: unknown): string {
   ) {
     return 'An account already exists with this email. Sign in with your password or reset it via OTP.';
   }
+  if (
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    msg.includes('operation-not-supported-in-this-environment')
+  ) {
+    return 'Google Sign-In pop-up is restricted in this embedded browser view. Please open the site in a full browser tab or log in with Email & Password below.';
+  }
+  if (code === 'auth/internal-error' || msg.includes('internal-error')) {
+    return 'Google Sign-In encountered a temporary browser/popup error. Allow pop-ups for this site or sign in with Email & Password below.';
+  }
   return msg || 'Unable to sign in with Google. Please try again or use Email & Password.';
 }
 
@@ -155,33 +165,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [emailOtpConfigured, setEmailOtpConfigured] = useState(true);
 
   // Bearer token kept strictly in React memory (never localStorage/sessionStorage), backed by HttpOnly session cookie
   const customTokenRef = useRef<string | null>(null);
+  const googleInFlightRef = useRef<Promise<AppAuthUser | null> | null>(null);
 
-  const fetchAccountMeta = useCallback(async (token: string) => {
-    try {
-      const res = await fetch('/api/auth/me', {
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return null;
-      const data = (await res.json()) as {
-        user?: { emailVerified?: boolean; hasPassword?: boolean };
-      };
-      if (data.user) {
-        const meta = {
-          emailVerified: Boolean(data.user.emailVerified),
-          hasPassword: Boolean(data.user.hasPassword),
+  const fetchAccountMeta = useCallback(
+    async (token: string, surfaceErrors = false) => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          if (surfaceErrors) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg =
+              typeof errBody?.error === 'string'
+                ? errBody.error
+                : 'Could not verify your session with the server. Please try again.';
+            setAuthError(msg);
+          }
+          return null;
+        }
+        const data = (await res.json()) as {
+          user?: { emailVerified?: boolean; hasPassword?: boolean };
         };
-        setAccountMeta(meta);
-        return meta;
+        if (data.user) {
+          const meta = {
+            emailVerified: Boolean(data.user.emailVerified),
+            hasPassword: Boolean(data.user.hasPassword),
+          };
+          setAccountMeta(meta);
+          return meta;
+        }
+        return null;
+      } catch {
+        if (surfaceErrors) {
+          setAuthError(
+            'Unable to reach StillMind server right now. Please check your connection and try again.'
+          );
+        }
+        return null;
       }
-      return null;
-    } catch {
-      return null;
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -194,14 +224,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    // Hydrate persistent HttpOnly cookie session on page load/reload
+    // Check health/capabilities (email OTP availability) quietly
+    fetch('/api/health', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (mounted && data && typeof data.emailOtpConfigured === 'boolean') {
+          setEmailOtpConfigured(data.emailOtpConfigured);
+        }
+      })
+      .catch(() => {
+        // Non-fatal capability check
+      });
+
+    // Hydrate persistent HttpOnly cookie session on page load/reload without triggering 401 errors
     (async () => {
       try {
-        const res = await fetch('/api/auth/me', {
+        const res = await fetch('/api/auth/session', {
           credentials: 'include',
         });
         if (res.ok && mounted && !auth.currentUser) {
           const data = (await res.json()) as {
+            authenticated?: boolean;
             token?: string;
             user?: {
               uid: string;
@@ -209,9 +252,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               displayName: string | null;
               emailVerified: boolean;
               hasPassword: boolean;
-            };
+            } | null;
           };
-          if (data.user && data.user.uid.startsWith('sm_')) {
+          if (data.authenticated && data.user) {
             if (typeof data.token === 'string' && data.token) {
               customTokenRef.current = data.token;
             }
@@ -291,25 +334,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [fetchAccountMeta, getIdToken]);
 
   const signInWithGoogle = async (): Promise<AppAuthUser | null> => {
-    setAuthError(null);
-    try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      customTokenRef.current = null;
-      setPasswordUser(null);
-      const token = await cred.user.getIdToken();
-      const meta = await fetchAccountMeta(token);
-      return {
-        uid: cred.user.uid,
-        email: cred.user.email,
-        displayName: cred.user.displayName,
-        provider: 'google',
-        emailVerified: meta?.emailVerified ?? cred.user.emailVerified,
-        hasPassword: meta?.hasPassword ?? false,
-      };
-    } catch (err: unknown) {
-      setAuthError(formatFirebaseAuthError(err));
-      return null;
+    if (googleInFlightRef.current) {
+      return googleInFlightRef.current;
     }
+    setAuthError(null);
+    const run = (async () => {
+      try {
+        const cred = await signInWithPopup(auth, googleAuthProvider);
+        customTokenRef.current = null;
+        setPasswordUser(null);
+        const token = await cred.user.getIdToken();
+        const meta = await fetchAccountMeta(token, true);
+        return {
+          uid: cred.user.uid,
+          email: cred.user.email,
+          displayName: cred.user.displayName,
+          provider: 'google' as const,
+          emailVerified: meta?.emailVerified ?? cred.user.emailVerified,
+          hasPassword: meta?.hasPassword ?? false,
+        };
+      } catch (err: unknown) {
+        setAuthError(formatFirebaseAuthError(err));
+        return null;
+      } finally {
+        googleInFlightRef.current = null;
+      }
+    })();
+    googleInFlightRef.current = run;
+    return run;
   };
 
   const signInWithEmail = async (
@@ -549,6 +601,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         loading,
         authError,
+        emailOtpConfigured,
         clearAuthError,
         signInWithGoogle,
         signInWithEmail,
