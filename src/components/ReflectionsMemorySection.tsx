@@ -28,6 +28,7 @@ interface ReflectionsMemorySectionProps {
   refreshKey: number;
   onSignIn: () => Promise<AppAuthUser | null>;
   onOpenEmailAuth: (tab: 'signin' | 'signup') => void;
+  authError?: string | null;
 }
 
 export function ReflectionsMemorySection({
@@ -36,6 +37,7 @@ export function ReflectionsMemorySection({
   refreshKey,
   onSignIn,
   onOpenEmailAuth,
+  authError = null,
 }: ReflectionsMemorySectionProps) {
   const [sessions, setSessions] = useState<SavedSessionItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -220,6 +222,14 @@ export function ReflectionsMemorySection({
               <span>Sign in with Google</span>
             </button>
           </div>
+          {authError && (
+            <p
+              role="alert"
+              className="max-w-md mx-auto rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
+            >
+              {authError}
+            </p>
+          )}
         </div>
       ) : (
         <>

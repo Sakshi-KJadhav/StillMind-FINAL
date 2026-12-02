@@ -30,6 +30,16 @@ export interface OtpRequestResult {
   previewOtp?: string;
 }
 
+export class AuthRequestError extends Error {
+  code?: string;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = 'AuthRequestError';
+    this.code = code;
+  }
+}
+
 interface AuthContextValue {
   user: AppAuthUser | null;
   loading: boolean;
@@ -74,16 +84,66 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   try {
     parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   } catch {
-    throw new Error('Unexpected server response.');
+    throw new AuthRequestError('Unexpected server response.');
   }
   if (!res.ok) {
-    throw new Error(
+    const code = typeof parsed.code === 'string' ? parsed.code : undefined;
+    throw new AuthRequestError(
       typeof parsed.error === 'string'
         ? parsed.error
-        : 'Request failed. Please try again.'
+        : 'Request failed. Please try again.',
+      code
     );
   }
   return parsed as T;
+}
+
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+
+  if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+    return 'Google sign-in pop-up was blocked by your browser. Please allow pop-ups, open the app in a new tab, or use Login with Password / OTP.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('popup-closed-by-user') ||
+    msg.includes('cancelled-popup-request')
+  ) {
+    return 'Google sign-in pop-up was closed before finishing. If your browser blocked the pop-up window, allow pop-ups or sign in with Email & Password below.';
+  }
+  if (
+    code === 'auth/unauthorized-domain' ||
+    msg.includes('unauthorized-domain')
+  ) {
+    return 'Google Sign-In is not authorized on this preview domain. Please use Email & Password or OTP login.';
+  }
+  if (
+    code === 'auth/operation-not-allowed' ||
+    msg.includes('operation-not-allowed')
+  ) {
+    return 'Google Sign-In is not enabled right now. Please sign in with Email & Password or OTP.';
+  }
+  if (
+    code === 'auth/network-request-failed' ||
+    msg.includes('network-request-failed')
+  ) {
+    return 'Network error while connecting to Google Sign-In. Please check your connection and try again.';
+  }
+  if (
+    code === 'auth/account-exists-with-different-credential' ||
+    msg.includes('account-exists-with-different-credential')
+  ) {
+    return 'An account already exists with this email. Sign in with your password or reset it via OTP.';
+  }
+  return msg || 'Unable to sign in with Google. Please try again or use Email & Password.';
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -96,31 +156,89 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Custom non-Firebase Bearer token is kept strictly in React memory (never localStorage/sessionStorage)
+  // Bearer token kept strictly in React memory (never localStorage/sessionStorage), backed by HttpOnly session cookie
   const customTokenRef = useRef<string | null>(null);
 
   const fetchAccountMeta = useCallback(async (token: string) => {
     try {
       const res = await fetch('/api/auth/me', {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = (await res.json()) as {
         user?: { emailVerified?: boolean; hasPassword?: boolean };
       };
       if (data.user) {
-        setAccountMeta({
+        const meta = {
           emailVerified: Boolean(data.user.emailVerified),
           hasPassword: Boolean(data.user.hasPassword),
-        });
+        };
+        setAccountMeta(meta);
+        return meta;
       }
+      return null;
     } catch {
-      // Non-fatal metadata fetch
+      return null;
     }
   }, []);
 
   useEffect(() => {
+    let mounted = true;
+    let firebaseResolved = false;
+    let cookieResolved = false;
+
+    const maybeFinishLoading = () => {
+      if (mounted && firebaseResolved && cookieResolved) {
+        setLoading(false);
+      }
+    };
+
+    // Hydrate persistent HttpOnly cookie session on page load/reload
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+        });
+        if (res.ok && mounted && !auth.currentUser) {
+          const data = (await res.json()) as {
+            token?: string;
+            user?: {
+              uid: string;
+              email: string;
+              displayName: string | null;
+              emailVerified: boolean;
+              hasPassword: boolean;
+            };
+          };
+          if (data.user && data.user.uid.startsWith('sm_')) {
+            if (typeof data.token === 'string' && data.token) {
+              customTokenRef.current = data.token;
+            }
+            setPasswordUser({
+              uid: data.user.uid,
+              email: data.user.email,
+              displayName: data.user.displayName,
+              provider: 'password',
+              emailVerified: Boolean(data.user.emailVerified),
+              hasPassword: Boolean(data.user.hasPassword),
+            });
+            setAccountMeta({
+              emailVerified: Boolean(data.user.emailVerified),
+              hasPassword: Boolean(data.user.hasPassword),
+            });
+          }
+        }
+      } catch {
+        // Non-fatal session hydration check
+      } finally {
+        cookieResolved = true;
+        maybeFinishLoading();
+      }
+    })();
+
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (!mounted) return;
       setFirebaseUser(nextUser);
       if (nextUser) {
         customTokenRef.current = null;
@@ -134,9 +252,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else if (!customTokenRef.current) {
         setAccountMeta(null);
       }
-      setLoading(false);
+      firebaseResolved = true;
+      maybeFinishLoading();
     });
-    return () => unsubscribe();
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, [fetchAccountMeta]);
 
   const user: AppAuthUser | null = firebaseUser
@@ -174,21 +297,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       customTokenRef.current = null;
       setPasswordUser(null);
       const token = await cred.user.getIdToken();
-      await fetchAccountMeta(token);
+      const meta = await fetchAccountMeta(token);
       return {
         uid: cred.user.uid,
         email: cred.user.email,
         displayName: cred.user.displayName,
         provider: 'google',
-        emailVerified: cred.user.emailVerified,
-        hasPassword: accountMeta?.hasPassword ?? false,
+        emailVerified: meta?.emailVerified ?? cred.user.emailVerified,
+        hasPassword: meta?.hasPassword ?? false,
       };
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
-      }
+      setAuthError(formatFirebaseAuthError(err));
       return null;
     }
   };
@@ -200,7 +319,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const res = await fetch('/api/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({ email, password }),
     });
     const data = await parseJsonResponse<{
@@ -214,11 +337,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }>(res);
 
+    customTokenRef.current = data.token;
     if (auth.currentUser) {
       await signOut(auth).catch(() => undefined);
     }
 
-    customTokenRef.current = data.token;
     const nextUser: AppAuthUser = {
       uid: data.user.uid,
       email: data.user.email,
@@ -242,7 +365,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const res = await fetch('/api/auth/register/request-otp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({ email, password }),
     });
     return await parseJsonResponse<OtpRequestResult>(res);
@@ -257,7 +384,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const res = await fetch('/api/auth/register/verify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify(params),
     });
     const data = await parseJsonResponse<{
@@ -271,11 +402,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }>(res);
 
+    customTokenRef.current = data.token;
     if (auth.currentUser) {
       await signOut(auth).catch(() => undefined);
     }
 
-    customTokenRef.current = data.token;
     const nextUser: AppAuthUser = {
       uid: data.user.uid,
       email: data.user.email,
@@ -296,7 +427,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const res = await fetch('/api/auth/reset/request-otp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({ email }),
     });
     return await parseJsonResponse<OtpRequestResult>(res);
@@ -310,7 +445,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const res = await fetch('/api/auth/reset/verify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify(params),
     });
     const data = await parseJsonResponse<{
@@ -324,11 +463,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }>(res);
 
+    customTokenRef.current = data.token;
     if (auth.currentUser) {
       await signOut(auth).catch(() => undefined);
     }
 
-    customTokenRef.current = data.token;
     const nextUser: AppAuthUser = {
       uid: data.user.uid,
       email: data.user.email,
@@ -347,14 +486,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const requestAccountPasswordOtp = async (): Promise<OtpRequestResult> => {
     const token = await getIdToken();
-    if (!token) {
-      throw new Error('Please sign in first.');
-    }
     const res = await fetch('/api/auth/password/request-otp', {
       method: 'POST',
+      credentials: 'include',
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       },
     });
     return await parseJsonResponse<OtpRequestResult>(res);
@@ -365,14 +503,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     newPassword: string;
   }): Promise<void> => {
     const token = await getIdToken();
-    if (!token) {
-      throw new Error('Please sign in first.');
-    }
     const res = await fetch('/api/auth/password/set', {
       method: 'POST',
+      credentials: 'include',
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       },
       body: JSON.stringify(params),
     });
@@ -385,9 +522,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOutUser = async () => {
     setAuthError(null);
+    const token = customTokenRef.current;
     customTokenRef.current = null;
     setPasswordUser(null);
     setAccountMeta(null);
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+    } catch {
+      // Non-fatal logout cleanup
+    }
     if (auth.currentUser) {
       await signOut(auth);
     }

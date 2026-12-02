@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type CookieOptions, type Response } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -13,6 +13,8 @@ import {
 } from '@google/genai';
 import {
   createPasswordUser,
+  createUserSession,
+  deleteUserSessionByTokenHash,
   findUserByEmail,
   normalizeEmail,
   setUserReflectionConsent,
@@ -25,16 +27,19 @@ import {
   incrementOtpAttempts,
 } from './src/db/otp.ts';
 import {
+  generateOpaqueSessionToken,
   generateSixDigitOtp,
   hashOtpCode,
   hashPassword,
+  hashSessionToken,
   isEmailDeliveryConfigured,
   isValidEmail,
   MAX_OTP_ATTEMPTS,
   OTP_TTL_SECONDS,
   sendOtpEmail,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
   signRoomClientToken,
-  signSessionToken,
   validatePasswordStrength,
   verifyOtpHash,
   verifyPassword,
@@ -71,7 +76,9 @@ import {
 import type { TranscriptEntry } from './src/db/schema.ts';
 import {
   type AuthRequest,
+  extractRequestAuthToken,
   optionalAuth,
+  parseCookieValue,
   requireAuth,
   verifyBearerToken,
 } from './src/middleware/auth.ts';
@@ -94,7 +101,35 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
+
+type PartitionedCookieOptions = CookieOptions & { partitioned?: boolean };
+
+const SESSION_COOKIE_OPTIONS: PartitionedCookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none',
+  partitioned: true,
+  path: '/',
+  maxAge: SESSION_TTL_MS,
+};
+
+function setSessionCookie(res: Response, token: string) {
+  res.cookie(SESSION_COOKIE_NAME, token, SESSION_COOKIE_OPTIONS);
+}
+
+function clearSessionCookie(res: Response) {
+  const { maxAge: _maxAge, ...clearOpts } = SESSION_COOKIE_OPTIONS;
+  res.clearCookie(SESSION_COOKIE_NAME, clearOpts);
+}
+
+async function issuePersistentSession(res: Response, userId: number): Promise<string> {
+  const { token, tokenHash, expiresAt } = generateOpaqueSessionToken();
+  await createUserSession({ userId, tokenHash, expiresAt });
+  setSessionCookie(res, token);
+  return token;
+}
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -116,7 +151,24 @@ app.get('/api/auth/me', requireAuth, (req: AuthRequest, res) => {
       emailVerified: dbUser.emailVerified,
       hasPassword: dbUser.hasPassword,
     },
+    ...(req.authSource === 'cookie' && req.sessionToken?.startsWith('sm2.')
+      ? { token: req.sessionToken }
+      : {}),
   });
+});
+
+// Sign out and revoke persistent DB session + HttpOnly cookie
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    const { token } = extractRequestAuthToken(req);
+    if (token && token.startsWith('sm2.')) {
+      await deleteUserSessionByTokenHash(hashSessionToken(token));
+    }
+  } catch (err) {
+    console.warn('Non-fatal error revoking session during logout:', err);
+  }
+  clearSessionCookie(res);
+  res.json({ ok: true });
 });
 
 // Request 6-digit OTP to verify email before creating a password account
@@ -138,9 +190,12 @@ app.post('/api/auth/register/request-otp', async (req, res) => {
     const existing = await findUserByEmail(email);
     if (existing) {
       return res.status(409).json({
+        code: existing.passwordHash
+          ? 'ACCOUNT_EXISTS_PASSWORD'
+          : 'ACCOUNT_EXISTS_GOOGLE',
         error: existing.passwordHash
-          ? 'An account with this email already exists. Please sign in with your password.'
-          : 'This email is already linked to Google Sign-In. Sign in with Google first, then set a password inside Account & Profile.',
+          ? 'An account with this email already exists. Please sign in with your password or reset it via OTP.'
+          : 'This email is already linked to Google Sign-In. Sign in with Google, or set a password via OTP right now.',
       });
     }
 
@@ -238,11 +293,7 @@ app.post('/api/auth/register/verify', async (req, res) => {
       displayName,
     });
 
-    const token = signSessionToken({
-      id: created.id,
-      uid: created.uid,
-      email: created.email,
-    });
+    const token = await issuePersistentSession(res, created.id);
 
     return res.json({
       token,
@@ -272,23 +323,29 @@ app.post('/api/auth/login', async (req, res) => {
     const email = normalizeEmail(rawEmail);
 
     const dbUser = await findUserByEmail(email);
-    if (!dbUser || !dbUser.passwordHash) {
+    if (!dbUser) {
       return res.status(401).json({
+        code: 'INVALID_CREDENTIALS',
+        error: 'Invalid email or password. New to StillMind? Create an account below.',
+      });
+    }
+    if (!dbUser.passwordHash) {
+      return res.status(401).json({
+        code: 'NO_PASSWORD_SET',
         error:
-          'Invalid email or password. If you joined with Google, sign in with Google first to set a password.',
+          'This email uses Google Sign-In and has no password yet. Sign in with Google or set a password via OTP.',
       });
     }
 
     const valid = await verifyPassword(password, dbUser.passwordHash);
     if (!valid) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({
+        code: 'INVALID_CREDENTIALS',
+        error: 'Invalid email or password.',
+      });
     }
 
-    const token = signSessionToken({
-      id: dbUser.id,
-      uid: dbUser.uid,
-      email: dbUser.email,
-    });
+    const token = await issuePersistentSession(res, dbUser.id);
 
     return res.json({
       token,
@@ -515,11 +572,7 @@ app.post('/api/auth/reset/verify', async (req, res) => {
       return res.status(500).json({ error: 'Failed to update password.' });
     }
 
-    const token = signSessionToken({
-      id: updated.id,
-      uid: updated.uid,
-      email: updated.email,
-    });
+    const token = await issuePersistentSession(res, updated.id);
 
     return res.json({
       token,
@@ -1592,11 +1645,15 @@ server.on('upgrade', (request, socket, head) => {
   }
 });
 
-wss.on('connection', (clientWs) => {
+wss.on('connection', (clientWs, upgradeReq) => {
   let liveSession: Session | null = null;
   let isClosed = false;
   let crisisTriggered = false;
   let rollingInputWindow = '';
+  const upgradeCookieToken = parseCookieValue(
+    upgradeReq?.headers?.cookie,
+    SESSION_COOKIE_NAME
+  );
 
   const cleanup = () => {
     if (isClosed) return;
@@ -1650,9 +1707,14 @@ wss.on('connection', (clientWs) => {
         );
         const wsThreadNumericId = parseDbThreadId(msg.threadId);
 
-        if (typeof msg.idToken === 'string' && msg.idToken.length > 0) {
+        const wsAuthToken =
+          typeof msg.idToken === 'string' && msg.idToken.length > 0
+            ? msg.idToken
+            : upgradeCookieToken;
+
+        if (wsAuthToken) {
           try {
-            const verified = await verifyBearerToken(msg.idToken);
+            const verified = await verifyBearerToken(wsAuthToken);
             if (verified) {
               recentMemories = await getRecentSessionSummaries(verified.dbUser.id, 3);
               if (recentThread.length === 0 && wsThreadNumericId) {

@@ -6,7 +6,8 @@ const RUNTIME_AUTH_SECRET =
   process.env.AUTH_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 const SESSION_TOKEN_PREFIX = 'sm1';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const SESSION_COOKIE_NAME = 'sm_session';
+export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const MAX_OTP_ATTEMPTS = 5;
 export const OTP_TTL_SECONDS = 600;
@@ -78,10 +79,12 @@ export function hashOtpCode(
   code: string
 ): string {
   const normalized = normalizeEmail(email);
-  return crypto
-    .createHmac('sha256', RUNTIME_AUTH_SECRET)
-    .update(`${purpose}:${normalized}:${code.trim()}`)
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${salt}:${purpose}:${normalized}:${code.trim()}`)
     .digest('hex');
+  return `${salt}:${digest}`;
 }
 
 export function verifyOtpHash(
@@ -90,11 +93,43 @@ export function verifyOtpHash(
   code: string,
   expectedHash: string
 ): boolean {
-  const actualHash = hashOtpCode(email, purpose, code);
+  const normalized = normalizeEmail(email);
+  if (expectedHash.includes(':')) {
+    const [salt, storedDigest] = expectedHash.split(':');
+    if (!salt || !storedDigest) return false;
+    const actualDigest = crypto
+      .createHash('sha256')
+      .update(`${salt}:${purpose}:${normalized}:${code.trim()}`)
+      .digest('hex');
+    const expectedBuf = Buffer.from(storedDigest, 'hex');
+    const actualBuf = Buffer.from(actualDigest, 'hex');
+    if (expectedBuf.length !== actualBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, actualBuf);
+  }
+
+  const actualHash = crypto
+    .createHmac('sha256', RUNTIME_AUTH_SECRET)
+    .update(`${purpose}:${normalized}:${code.trim()}`)
+    .digest('hex');
   const expectedBuf = Buffer.from(expectedHash, 'hex');
   const actualBuf = Buffer.from(actualHash, 'hex');
   if (expectedBuf.length !== actualBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+export function generateOpaqueSessionToken(): {
+  token: string;
+  tokenHash: string;
+  expiresAt: Date;
+} {
+  const token = `sm2.${crypto.randomBytes(32).toString('base64url')}`;
+  const tokenHash = hashSessionToken(token);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  return { token, tokenHash, expiresAt };
+}
+
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 export function signSessionToken(params: {

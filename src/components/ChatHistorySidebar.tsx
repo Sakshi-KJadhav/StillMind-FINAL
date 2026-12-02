@@ -27,6 +27,7 @@ interface ChatHistorySidebarProps {
   onSignIn: () => Promise<AppAuthUser | null>;
   onOpenEmailAuth: (tab: 'signin' | 'signup') => void;
   onOpenReflections: () => void;
+  authError?: string | null;
 }
 
 function formatThreadTime(iso: string): string {
@@ -65,6 +66,7 @@ export function ChatHistorySidebar({
   onSignIn,
   onOpenEmailAuth,
   onOpenReflections,
+  authError = null,
 }: ChatHistorySidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -144,6 +146,14 @@ export function ChatHistorySidebar({
               <span>Sign in with Google</span>
             </button>
           </div>
+          {authError && (
+            <p
+              role="alert"
+              className="w-full rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed text-left"
+            >
+              {authError}
+            </p>
+          )}
         </div>
       ) : (
         <>

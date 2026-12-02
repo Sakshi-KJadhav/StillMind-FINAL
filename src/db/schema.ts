@@ -40,6 +40,16 @@ export const otpVerifications = pgTable('otp_verifications', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const userSessions = pgTable('user_sessions', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const therapySessions = pgTable('therapy_sessions', {
   id: serial('id').primaryKey(),
   userId: integer('user_id')
@@ -137,9 +147,17 @@ export const therapistConnections = pgTable('therapist_connections', {
 
 export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(therapySessions),
+  authSessions: many(userSessions),
   chatThreads: many(chatThreads),
   messages: many(conversationMessages),
   therapistProfiles: many(therapists),
+}));
+
+export const userSessionsRelations = relations(userSessions, ({ one }) => ({
+  user: one(users, {
+    fields: [userSessions.userId],
+    references: [users.id],
+  }),
 }));
 
 export const therapySessionsRelations = relations(therapySessions, ({ one }) => ({

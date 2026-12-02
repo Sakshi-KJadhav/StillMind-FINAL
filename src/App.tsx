@@ -87,6 +87,7 @@ function VoiceCompanionApp() {
     user,
     loading,
     authError,
+    clearAuthError,
     signInWithGoogle,
     signInWithEmail,
     requestSignupOtp,
@@ -102,6 +103,13 @@ function VoiceCompanionApp() {
   const [hasEnteredApp, setHasEnteredApp] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('signin');
+
+  useEffect(() => {
+    if (user) {
+      setHasEnteredApp(true);
+      setAuthModalOpen(false);
+    }
+  }, [user]);
 
   const [preScreeningProfile, setPreScreeningProfile] =
     useState<PreScreeningProfile | null>(null);
@@ -809,6 +817,7 @@ function VoiceCompanionApp() {
             }
           }}
           onOpenEmailAuth={(tab) => {
+            clearAuthError();
             setAuthModalTab(tab);
             setAuthModalOpen(true);
           }}
@@ -824,7 +833,12 @@ function VoiceCompanionApp() {
         <AuthModal
           open={authModalOpen}
           initialTab={authModalTab}
-          onClose={() => setAuthModalOpen(false)}
+          googleAuthError={authError}
+          onClearAuthError={clearAuthError}
+          onClose={() => {
+            clearAuthError();
+            setAuthModalOpen(false);
+          }}
           onGoogleSignIn={signInWithGoogle}
           onSignInWithEmail={signInWithEmail}
           onRequestSignupOtp={requestSignupOtp}
@@ -832,6 +846,7 @@ function VoiceCompanionApp() {
           onRequestResetOtp={requestResetOtp}
           onVerifyResetOtp={verifyResetOtp}
           onSuccess={() => {
+            clearAuthError();
             setAuthModalOpen(false);
             setHasEnteredApp(true);
           }}
@@ -866,7 +881,9 @@ function VoiceCompanionApp() {
         onDeleteThread={handleDeleteThread}
         onClearAllChats={handleClearAllChats}
         onSignIn={signInWithGoogle}
+        authError={authError}
         onOpenEmailAuth={(tab) => {
+          clearAuthError();
           setAuthModalTab(tab);
           setAuthModalOpen(true);
         }}
@@ -997,6 +1014,7 @@ function VoiceCompanionApp() {
               <button
                 type="button"
                 onClick={() => {
+                  clearAuthError();
                   setAuthModalTab('signin');
                   setAuthModalOpen(true);
                 }}
@@ -1021,7 +1039,9 @@ function VoiceCompanionApp() {
               onNewChat={async () => handleNewChat()}
               onSwitchToCall={handleSwitchFromChatToCall}
               onSignIn={signInWithGoogle}
+              authError={authError}
               onOpenEmailAuth={(tab) => {
+                clearAuthError();
                 setAuthModalTab(tab);
                 setAuthModalOpen(true);
               }}
@@ -1046,7 +1066,9 @@ function VoiceCompanionApp() {
               getIdToken={getIdToken}
               memoryRefreshKey={memoryRefreshKey}
               onSignIn={signInWithGoogle}
+              authError={authError}
               onOpenEmailAuth={(tab) => {
+                clearAuthError();
                 setAuthModalTab(tab);
                 setAuthModalOpen(true);
               }}
@@ -1191,6 +1213,7 @@ function VoiceCompanionApp() {
                   <button
                     type="button"
                     onClick={() => {
+                      clearAuthError();
                       setAuthModalTab('signin');
                       setAuthModalOpen(true);
                     }}
@@ -1323,7 +1346,12 @@ function VoiceCompanionApp() {
       <AuthModal
         open={authModalOpen}
         initialTab={authModalTab}
-        onClose={() => setAuthModalOpen(false)}
+        googleAuthError={authError}
+        onClearAuthError={clearAuthError}
+        onClose={() => {
+          clearAuthError();
+          setAuthModalOpen(false);
+        }}
         onGoogleSignIn={signInWithGoogle}
         onSignInWithEmail={signInWithEmail}
         onRequestSignupOtp={requestSignupOtp}
@@ -1331,6 +1359,7 @@ function VoiceCompanionApp() {
         onRequestResetOtp={requestResetOtp}
         onVerifyResetOtp={verifyResetOtp}
         onSuccess={() => {
+          clearAuthError();
           setAuthModalOpen(false);
           setHasEnteredApp(true);
         }}

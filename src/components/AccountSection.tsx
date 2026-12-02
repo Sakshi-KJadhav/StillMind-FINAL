@@ -50,6 +50,7 @@ interface AccountSectionProps {
   onSignOut: () => Promise<void>;
   onSaveProfile: (profile: PreScreeningProfile) => void;
   onRetakeCheckIn: () => void;
+  authError?: string | null;
 }
 
 export function AccountSection({
@@ -66,6 +67,7 @@ export function AccountSection({
   onSignOut,
   onSaveProfile,
   onRetakeCheckIn,
+  authError = null,
 }: AccountSectionProps) {
   const [preferredName, setPreferredName] = useState(
     profile?.preferredName && profile.preferredName !== 'Friend'
@@ -268,6 +270,7 @@ export function AccountSection({
           refreshKey={memoryRefreshKey}
           onSignIn={onSignIn}
           onOpenEmailAuth={onOpenEmailAuth}
+          authError={authError}
         />
       ) : (
         <>
@@ -345,6 +348,15 @@ export function AccountSection({
                 </div>
               )}
             </div>
+
+            {!user && authError && (
+              <p
+                role="alert"
+                className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
+              >
+                {authError}
+              </p>
+            )}
 
             {/* Password Set & OTP Verification Management for Signed-In Accounts */}
             {user && (

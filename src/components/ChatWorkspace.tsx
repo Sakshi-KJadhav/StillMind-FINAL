@@ -24,6 +24,7 @@ interface ChatWorkspaceProps {
   onSwitchToCall: () => void;
   onSignIn: () => Promise<AppAuthUser | null>;
   onOpenEmailAuth: (tab: 'signin' | 'signup') => void;
+  authError?: string | null;
 }
 
 function formatMessageTime(iso: string): string {
@@ -53,6 +54,7 @@ export function ChatWorkspace({
   onSwitchToCall,
   onSignIn,
   onOpenEmailAuth,
+  authError = null,
 }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -127,6 +129,15 @@ export function ChatWorkspace({
             <span>Sign in with Google</span>
           </button>
         </div>
+
+        {authError && (
+          <p
+            role="alert"
+            className="max-w-md rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
+          >
+            {authError}
+          </p>
+        )}
 
         <button
           type="button"

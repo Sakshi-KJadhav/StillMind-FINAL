@@ -10,13 +10,19 @@ import {
   X,
 } from 'lucide-react';
 import { StillMindLogo } from './StillMindLogo';
-import type { AppAuthUser, OtpRequestResult } from '../context/AuthContext';
+import {
+  AuthRequestError,
+  type AppAuthUser,
+  type OtpRequestResult,
+} from '../context/AuthContext';
 
 export type AuthModalTab = 'signin' | 'signup' | 'reset';
 
 interface AuthModalProps {
   open: boolean;
   initialTab?: AuthModalTab;
+  googleAuthError?: string | null;
+  onClearAuthError?: () => void;
   onClose: () => void;
   onGoogleSignIn: () => Promise<AppAuthUser | null>;
   onSignInWithEmail: (
@@ -44,6 +50,8 @@ interface AuthModalProps {
 export function AuthModal({
   open,
   initialTab = 'signin',
+  googleAuthError = null,
+  onClearAuthError,
   onClose,
   onGoogleSignIn,
   onSignInWithEmail,
@@ -69,11 +77,13 @@ export function AuthModal({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setError(null);
+      setErrorCode(null);
       setOtp('');
       setOtpRequested(false);
       setPreviewOtp(null);
@@ -110,6 +120,8 @@ export function AuthModal({
   const switchTab = (next: AuthModalTab) => {
     setTab(next);
     setError(null);
+    setErrorCode(null);
+    onClearAuthError?.();
     setPassword('');
     setConfirmPassword('');
     setOtp('');
@@ -122,6 +134,8 @@ export function AuthModal({
     if (busy) return;
     setBusy(true);
     setError(null);
+    setErrorCode(null);
+    onClearAuthError?.();
     try {
       const signedUser = await onGoogleSignIn();
       if (signedUser) {
@@ -140,6 +154,8 @@ export function AuthModal({
     e.preventDefault();
     if (busy) return;
     setError(null);
+    setErrorCode(null);
+    onClearAuthError?.();
     setBusy(true);
     try {
       const signed = await onSignInWithEmail(email, password);
@@ -147,6 +163,7 @@ export function AuthModal({
         onSuccess();
       }
     } catch (err: unknown) {
+      setErrorCode(err instanceof AuthRequestError ? (err.code ?? null) : null);
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
       setBusy(false);
@@ -157,6 +174,8 @@ export function AuthModal({
     e.preventDefault();
     if (busy) return;
     setError(null);
+    setErrorCode(null);
+    onClearAuthError?.();
     if (!hasMinLength || !hasLetterAndSymbolOrNum) {
       setError(
         'Password must be at least 8 characters with a letter and a number or symbol.'
@@ -176,6 +195,7 @@ export function AuthModal({
       setPreviewOtp(res.previewOtp ?? null);
       setResendCooldown(30);
     } catch (err: unknown) {
+      setErrorCode(err instanceof AuthRequestError ? (err.code ?? null) : null);
       setError(
         err instanceof Error ? err.message : 'Could not send verification OTP.'
       );
@@ -293,14 +313,14 @@ export function AuthModal({
               ? 'Login to StillMind'
               : tab === 'signup'
                 ? 'Set your password & verify OTP'
-                : 'Reset password via email OTP'}
+                : 'Set or reset password via OTP'}
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
             {tab === 'signin'
               ? 'Enter your email & password below, or sign in directly with Google.'
               : tab === 'signup'
                 ? 'Set your password during sign-up and verify your email with a 6-digit OTP.'
-                : 'We will send a 6-digit OTP to your registered email to reset your password.'}
+                : 'We will send a 6-digit OTP to your registered email so you can set or update your password.'}
           </p>
         </div>
 
@@ -350,6 +370,15 @@ export function AuthModal({
               <LogIn className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
               <span>Directly Sign in with Google</span>
             </button>
+
+            {googleAuthError && (
+              <p
+                role="alert"
+                className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
+              >
+                {googleAuthError}
+              </p>
+            )}
 
             <div className="flex items-center gap-3">
               <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
@@ -428,12 +457,20 @@ export function AuthModal({
               </div>
 
               {error && (
-                <p
-                  role="alert"
-                  className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
-                >
-                  {error}
-                </p>
+                <div role="alert" className="space-y-2">
+                  <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                    {error}
+                  </p>
+                  {errorCode === 'NO_PASSWORD_SET' && (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('reset')}
+                      className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                    >
+                      Set a password via 6-digit OTP →
+                    </button>
+                  )}
+                </div>
               )}
 
               <button
@@ -560,12 +597,38 @@ export function AuthModal({
               </div>
 
               {error && (
-                <p
-                  role="alert"
-                  className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed"
-                >
-                  {error}
-                </p>
+                <div role="alert" className="space-y-2">
+                  <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                    {error}
+                  </p>
+                  {errorCode === 'ACCOUNT_EXISTS_GOOGLE' && (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('reset')}
+                      className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                    >
+                      Set password via 6-digit OTP →
+                    </button>
+                  )}
+                  {errorCode === 'ACCOUNT_EXISTS_PASSWORD' && (
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => switchTab('signin')}
+                        className="font-semibold text-violet-700 dark:text-[#A78BFA] underline underline-offset-4 cursor-pointer"
+                      >
+                        Go to Login
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => switchTab('reset')}
+                        className="font-semibold text-teal-700 dark:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                      >
+                        Reset Password via OTP
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
 
               <button

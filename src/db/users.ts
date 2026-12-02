@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { db } from './index.ts';
-import { users } from './schema.ts';
+import { users, userSessions } from './schema.ts';
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -145,4 +145,42 @@ export async function setUserReflectionConsent(userId: number, accepted: boolean
     });
 
   return updated ?? null;
+}
+
+export async function createUserSession(params: {
+  userId: number;
+  tokenHash: string;
+  expiresAt: Date;
+}) {
+  const [inserted] = await db
+    .insert(userSessions)
+    .values({
+      userId: params.userId,
+      tokenHash: params.tokenHash,
+      expiresAt: params.expiresAt,
+    })
+    .returning();
+  return inserted;
+}
+
+export async function findUserBySessionTokenHash(tokenHash: string) {
+  const now = new Date();
+  const [row] = await db
+    .select({
+      user: users,
+    })
+    .from(userSessions)
+    .innerJoin(users, eq(userSessions.userId, users.id))
+    .where(
+      and(
+        eq(userSessions.tokenHash, tokenHash),
+        gt(userSessions.expiresAt, now)
+      )
+    )
+    .limit(1);
+  return row?.user ?? null;
+}
+
+export async function deleteUserSessionByTokenHash(tokenHash: string) {
+  await db.delete(userSessions).where(eq(userSessions.tokenHash, tokenHash));
 }
