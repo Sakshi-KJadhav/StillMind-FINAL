@@ -3,6 +3,7 @@
   "appId": "1:183442847467:web:32f6f998bbc8a4fca6f0ae",
   "apiKey": "AIzaSyCFWcd7bRZwU1q4wM0mI0zLrMlbkZMQCOM",
   "authDomain": "named-strand-rdrm3.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-stillmind-991a385c-a400-4f7a-b2c0-c7ec105d2caa",
   "storageBucket": "named-strand-rdrm3.firebasestorage.app",
   "messagingSenderId": "183442847467",
   "measurementId": "",

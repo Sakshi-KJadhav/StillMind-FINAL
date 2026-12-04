@@ -85,6 +85,12 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   try {
     parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   } catch {
+    if (res.status === 404) {
+      throw new AuthRequestError(
+        'Backend server not found on this host (404). StillMind requires its full-stack Node/Cloud Run server (not static-only hosting like Vercel) for login, database storage, and live calls.',
+        'API_UNAVAILABLE'
+      );
+    }
     throw new AuthRequestError('Unexpected server response.');
   }
   if (!res.ok) {

@@ -452,16 +452,28 @@ export function AccountSection({
 
                     {otpSent && (
                       <div className="space-y-3.5">
-                        <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300">
-                          <span>
+                        <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                          <div>
                             {otpDelivery === 'email'
                               ? `We emailed a 6-digit verification code to ${user.email}.`
-                              : 'Preview OTP ready for your verified session:'}
-                          </span>
+                              : "Email delivery isn't configured yet, so no email was sent to your inbox. Use this on-screen code to verify:"}
+                          </div>
                           {otpPreview && (
-                            <span className="ml-2 font-mono font-semibold text-teal-700 dark:text-[#5EEAD4] tracking-widest">
-                              {otpPreview}
-                            </span>
+                            <div className="flex items-center justify-between gap-3 rounded-lg bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-800 px-3 py-2">
+                              <span className="font-mono text-sm font-bold text-teal-700 dark:text-[#5EEAD4] tracking-[0.25em]">
+                                {otpPreview}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOtpCode(otpPreview);
+                                  setPasswordError(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-600 text-white dark:bg-[#5EEAD4] dark:hover:bg-[#7CF2DF] dark:text-[#0B0F19] text-[11px] font-semibold transition-colors cursor-pointer"
+                              >
+                                Fill code
+                              </button>
+                            </div>
                           )}
                         </div>
 

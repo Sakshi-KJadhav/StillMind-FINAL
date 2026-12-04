@@ -329,15 +329,24 @@ export async function sendOtpEmail(params: {
 
   if (!response.ok) {
     const bodyText = await response.text().catch(() => '');
+    let parsedMessage = bodyText;
+    try {
+      const parsed = JSON.parse(bodyText) as { message?: string };
+      if (typeof parsed.message === 'string' && parsed.message) {
+        parsedMessage = parsed.message;
+      }
+    } catch {
+      // Keep raw body text
+    }
     if (process.env.NODE_ENV !== 'production') {
       console.warn(
         `Resend email delivery failed (${response.status}); falling back to preview OTP:`,
-        bodyText
+        parsedMessage
       );
       return { delivery: 'preview' };
     }
     throw new Error(
-      `Failed to send verification email (${response.status}): ${bodyText || 'Unknown error'}`
+      `Email delivery failed (${response.status}): ${parsedMessage || 'Check your RESEND_API_KEY and verified RESEND_FROM_EMAIL domain, or configure SMTP_USER and SMTP_PASS.'}`
     );
   }
 

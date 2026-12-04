@@ -681,7 +681,13 @@ export function AuthModal({
               >
                 <MailCheck className="w-4 h-4" />
                 <span>
-                  {busy ? 'Sending OTP...' : 'Send 6-Digit Verification OTP'}
+                  {busy
+                    ? emailOtpConfigured
+                      ? 'Sending OTP...'
+                      : 'Generating code...'
+                    : emailOtpConfigured
+                      ? 'Send 6-Digit Verification OTP'
+                      : 'Generate 6-Digit Verification Code'}
                 </span>
               </button>
             </form>
@@ -691,21 +697,41 @@ export function AuthModal({
         {/* Verify Signup OTP Step */}
         {tab === 'signup' && otpRequested && (
           <form onSubmit={handleVerifySignupSubmit} className="space-y-4">
-            <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-2">
               <div className="flex items-center gap-2 font-medium text-teal-700 dark:text-[#5EEAD4]">
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>
                   {deliveryMode === 'email'
                     ? `Verification OTP sent to ${email}`
-                    : `Preview verification code ready for ${email}`}
+                    : `On-screen verification code ready for ${email}`}
                 </span>
               </div>
+              {deliveryMode !== 'email' && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Email sending isn&apos;t configured on this server yet, so no
+                  email was sent to your inbox. Use the code below to verify:
+                </p>
+              )}
               {previewOtp && (
-                <div className="pt-1 text-slate-700 dark:text-slate-300">
-                  Preview OTP code:{' '}
-                  <span className="font-mono font-semibold text-slate-950 dark:text-white tracking-widest">
-                    {previewOtp}
-                  </span>
+                <div className="pt-1 flex items-center justify-between gap-3 rounded-lg bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-800 px-3 py-2">
+                  <div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                      6-Digit Verification Code
+                    </span>
+                    <span className="font-mono text-base font-bold text-slate-950 dark:text-white tracking-[0.28em]">
+                      {previewOtp}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtp(previewOtp);
+                      setError(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white dark:bg-[#5EEAD4] dark:hover:bg-[#7CF2DF] dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                  >
+                    Fill code
+                  </button>
                 </div>
               )}
             </div>
