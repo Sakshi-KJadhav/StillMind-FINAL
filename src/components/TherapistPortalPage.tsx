@@ -3,21 +3,24 @@ import {
   ArrowLeft,
   CheckCircle2,
   ClipboardCheck,
+  FlaskConical,
   Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Stethoscope,
+  Users,
   Video,
 } from 'lucide-react';
 import { StillMindLogo } from './StillMindLogo';
 import { ThemeToggle } from './ThemeToggle';
 import { TherapistApplyForm } from './TherapistApplyForm';
 import { TherapistCallRoom } from './TherapistCallRoom';
-import therapistUntanglingImg from '../assets/images/therapist_untangling_thoughts_1795782890072.jpg';
 import {
   PRACTICE_TYPE_LABELS,
   type TherapistConnectionInfo,
+  type TherapistReview,
   type TherapistSelfProfile,
 } from '../shared/therapists';
 
@@ -27,9 +30,37 @@ interface TherapistPortalPageProps {
   onSaveTherapistToken: (token: string) => void;
   onNavigateHome: () => void;
   onNavigateSection: (section: 'apply' | 'desk') => void;
+  onSwitchToClientView?: () => void;
 }
 
 const NO_USER_TOKEN = async () => null;
+const ACTIVE_THERAPIST_CALL_STORAGE_KEY = 'stillmind_active_therapist_call_v1';
+
+function loadStoredTherapistCall(): TherapistConnectionInfo | null {
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_THERAPIST_CALL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TherapistConnectionInfo;
+    return parsed?.roomCode ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredTherapistCall(conn: TherapistConnectionInfo | null): void {
+  try {
+    if (!conn) {
+      window.sessionStorage.removeItem(ACTIVE_THERAPIST_CALL_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(
+      ACTIVE_THERAPIST_CALL_STORAGE_KEY,
+      JSON.stringify(conn)
+    );
+  } catch {
+    // Ignore storage restriction
+  }
+}
 
 export function TherapistPortalPage({
   initialSection = 'apply',
@@ -37,6 +68,7 @@ export function TherapistPortalPage({
   onSaveTherapistToken,
   onNavigateHome,
   onNavigateSection,
+  onSwitchToClientView,
 }: TherapistPortalPageProps) {
   const [section, setSection] = useState<'apply' | 'desk'>(initialSection);
   const [myProfile, setMyProfile] = useState<TherapistSelfProfile | null>(null);
@@ -44,9 +76,71 @@ export function TherapistPortalPage({
   const [deskError, setDeskError] = useState<string | null>(null);
   const [incomingCalls, setIncomingCalls] = useState<TherapistConnectionInfo[]>([]);
   const [updatingAvailability, setUpdatingAvailability] = useState(false);
-  const [activeCall, setActiveCall] = useState<TherapistConnectionInfo | null>(null);
+  const [activeCall, setActiveCall] = useState<TherapistConnectionInfo | null>(() =>
+    initialSection === 'desk' ? loadStoredTherapistCall() : null
+  );
+  const [myReviews, setMyReviews] = useState<TherapistReview[]>([]);
+  const [allowTestTherapistMode, setAllowTestTherapistMode] = useState(false);
+  const [activatingSandbox, setActivatingSandbox] = useState(false);
 
   const deskWsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    saveStoredTherapistCall(activeCall);
+  }, [activeCall]);
+
+  useEffect(() => {
+    if (!activeCall || !therapistToken) return;
+    let cancelled = false;
+    const verifyRoom = async () => {
+      try {
+        const res = await fetch(
+          `/api/therapist-connections/${encodeURIComponent(activeCall.roomCode)}`,
+          {
+            credentials: 'include',
+            headers: {
+              'X-Therapist-Token': therapistToken,
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+          }
+        );
+        if (cancelled) return;
+        if (res.status === 404 || res.status === 403) {
+          setActiveCall(null);
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (data.connection?.status === 'ended') {
+            setActiveCall(null);
+          }
+        }
+      } catch {
+        // Keep active call mounted if transient error
+      }
+    };
+    void verifyRoom();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCall?.roomCode, therapistToken]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data && typeof data.allowTestTherapistMode === 'boolean') {
+          setAllowTestTherapistMode(data.allowTestTherapistMode);
+        }
+      })
+      .catch(() => {
+        // Ignore health probe error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setSection(initialSection);
@@ -83,15 +177,22 @@ export function TherapistPortalPage({
       setMyProfile(data.therapist ?? null);
 
       if (data.therapist) {
-        const incRes = await fetch('/api/therapists/me/incoming', {
-          credentials: 'include',
-          headers,
-        });
+        const [incRes, revRes] = await Promise.all([
+          fetch('/api/therapists/me/incoming', {
+            credentials: 'include',
+            headers,
+          }),
+          fetch(`/api/therapists/${data.therapist.id}/reviews`),
+        ]);
         if (incRes.ok) {
           const incData = await incRes.json();
           setIncomingCalls(
             Array.isArray(incData.connections) ? incData.connections : []
           );
+        }
+        if (revRes.ok) {
+          const revData = await revRes.json();
+          setMyReviews(Array.isArray(revData.reviews) ? revData.reviews : []);
         }
       }
     } catch (err: unknown) {
@@ -104,10 +205,10 @@ export function TherapistPortalPage({
   }, [therapistToken]);
 
   useEffect(() => {
-    if (section === 'desk') {
+    if (section === 'desk' && !activeCall) {
       void loadMyTherapistProfile();
     }
-  }, [section, loadMyTherapistProfile]);
+  }, [section, activeCall, loadMyTherapistProfile]);
 
   useEffect(() => {
     if (section !== 'desk' || !myProfile || !therapistToken || activeCall) {
@@ -201,6 +302,36 @@ export function TherapistPortalPage({
     }
   };
 
+  const handleOpenSandboxDesk = async () => {
+    if (!allowTestTherapistMode || activatingSandbox) return;
+    setActivatingSandbox(true);
+    setDeskError(null);
+    try {
+      const res = await fetch('/api/therapists/sandbox/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not start Test Therapist Desk.');
+      }
+      if (data.therapistToken) {
+        onSaveTherapistToken(data.therapistToken);
+      }
+      if (data.therapist) {
+        setMyProfile(data.therapist);
+      }
+      switchSection('desk');
+    } catch (err: unknown) {
+      setDeskError(
+        err instanceof Error ? err.message : 'Unable to enter sandbox mode.'
+      );
+    } finally {
+      setActivatingSandbox(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       {/* Three-zone Top Navigation Bar */}
@@ -284,15 +415,6 @@ export function TherapistPortalPage({
                 </p>
               </div>
 
-              <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800/90 aspect-[4/3] bg-slate-100 dark:bg-[#101626] shadow-xs dark:shadow-none">
-                <img
-                  src={therapistUntanglingImg}
-                  alt="Illustration of a compassionate therapist gently helping a client untangle complex knotted thoughts into calm ribbons"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-
               <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-700 dark:text-slate-300">
                 <div>
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
@@ -362,14 +484,26 @@ export function TherapistPortalPage({
                   video or voice calls.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => switchSection('apply')}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 dark:border-slate-700/80 dark:bg-[#121827] dark:hover:bg-[#172033] text-xs font-medium dark:text-slate-200 cursor-pointer whitespace-nowrap self-start sm:self-auto"
-              >
-                <ClipboardCheck className="w-3.5 h-3.5 text-violet-700 dark:text-[#A78BFA]" />
-                <span>Update Credentials</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                {onSwitchToClientView && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToClientView}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-teal-600/40 bg-teal-50 hover:bg-teal-100 text-teal-800 dark:border-[#5EEAD4]/40 dark:bg-[#5EEAD4]/10 dark:hover:bg-[#5EEAD4]/15 text-xs font-semibold dark:text-[#5EEAD4] cursor-pointer whitespace-nowrap"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Switch to Client View</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => switchSection('apply')}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 dark:border-slate-700/80 dark:bg-[#121827] dark:hover:bg-[#172033] text-xs font-medium dark:text-slate-200 cursor-pointer whitespace-nowrap"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5 text-violet-700 dark:text-[#A78BFA]" />
+                  <span>Update Credentials</span>
+                </button>
+              </div>
             </div>
 
             {deskError && (
@@ -386,7 +520,7 @@ export function TherapistPortalPage({
                 Loading your Therapist Desk...
               </div>
             ) : !myProfile ? (
-              <div className="rounded-2xl bg-white dark:bg-[#101626] border border-slate-200 dark:border-slate-800/90 p-8 sm:p-10 text-center space-y-4 shadow-xs dark:shadow-none">
+              <div className="rounded-2xl bg-white dark:bg-[#101626] border border-slate-200 dark:border-slate-800/90 p-8 sm:p-10 text-center space-y-5 shadow-xs dark:shadow-none">
                 <div className="w-12 h-12 rounded-full bg-teal-50 text-teal-700 dark:bg-[#161E31] dark:text-[#5EEAD4] mx-auto flex items-center justify-center">
                   <Stethoscope className="w-6 h-6" />
                 </div>
@@ -400,22 +534,54 @@ export function TherapistPortalPage({
                     and incoming call queues here.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => switchSection('apply')}
-                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] text-xs font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  Go to Application Form
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => switchSection('apply')}
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Go to Application Form
+                  </button>
+
+                  {allowTestTherapistMode && (
+                    <button
+                      type="button"
+                      disabled={activatingSandbox}
+                      onClick={() => void handleOpenSandboxDesk()}
+                      className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-amber-500/50 bg-amber-50 hover:bg-amber-100 text-amber-900 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <FlaskConical className="w-4 h-4" />
+                      <span>
+                        {activatingSandbox
+                          ? 'Opening Sandbox...'
+                          : 'Enter Test Therapist Desk (Sandbox)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-6">
+                {myProfile.credentialStatus === 'test_sandbox' && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+                    <div>
+                      <span className="font-semibold">[Test Mode] Sandbox Therapist Active:</span>{' '}
+                      Your friend or second tab can enable <strong>Test Therapist Mode</strong> in Client View and call or message you right now.
+                    </div>
+                  </div>
+                )}
+
                 {/* Practitioner Verification & Live Availability Card */}
                 <div className="rounded-2xl bg-white dark:bg-[#101626] border border-slate-200 dark:border-slate-800/90 p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6 shadow-xs dark:shadow-none">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {myProfile.credentialStatus === 'verified_licensed' ||
-                      myProfile.credentialStatus === 'verified_counselor' ? (
+                      {myProfile.credentialStatus === 'test_sandbox' ? (
+                        <span className="inline-flex items-center gap-1.5 text-amber-800 dark:text-amber-300 font-semibold">
+                          <FlaskConical className="w-4 h-4" />
+                          <span>[Test Mode] Sandbox Practitioner</span>
+                        </span>
+                      ) : myProfile.credentialStatus === 'verified_licensed' ||
+                        myProfile.credentialStatus === 'verified_counselor' ? (
                         <span className="inline-flex items-center gap-1.5 text-teal-700 dark:text-[#5EEAD4] font-semibold">
                           <CheckCircle2 className="w-4 h-4" />
                           <span>
@@ -453,11 +619,23 @@ export function TherapistPortalPage({
                     <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
                       {myProfile.fullName}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      {PRACTICE_TYPE_LABELS[myProfile.practiceType]} ·{' '}
-                      {myProfile.qualification} · {myProfile.region} ·{' '}
+                    <p className="text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>
+                        {PRACTICE_TYPE_LABELS[myProfile.practiceType]} ·{' '}
+                        {myProfile.qualification} · {myProfile.region}
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <span className="tabular-nums">
                         {myProfile.sessionsCompleted} completed sessions
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold tabular-nums">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                        <span>
+                          {myProfile.averageRating !== null && myProfile.reviewCount > 0
+                            ? `${myProfile.averageRating.toFixed(1)} (${myProfile.reviewCount} reviews)`
+                            : 'No reviews yet'}
+                        </span>
                       </span>
                     </p>
                   </div>
@@ -590,22 +768,101 @@ export function TherapistPortalPage({
                             )}
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => setActiveCall(conn)}
-                            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white dark:bg-[#5EEAD4] dark:hover:bg-[#82F0DF] dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                          >
-                            {conn.callMode === 'video' ? (
-                              <Video className="w-4 h-4" />
-                            ) : (
-                              <Phone className="w-4 h-4" />
+                          <div className="flex flex-col sm:items-end gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setActiveCall(conn)}
+                              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white dark:bg-[#5EEAD4] dark:hover:bg-[#82F0DF] dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              {conn.callMode === 'video' ? (
+                                <Video className="w-4 h-4" />
+                              ) : (
+                                <Phone className="w-4 h-4" />
+                              )}
+                              <span>
+                                {conn.callMode === 'video'
+                                  ? 'Answer Video Call'
+                                  : 'Answer Voice Call'}
+                              </span>
+                            </button>
+                            {conn.callMode === 'video' && (
+                              <span className="text-[10px] text-amber-700 dark:text-amber-300 font-medium">
+                                Therapist camera required on join
+                              </span>
                             )}
-                            <span>
-                              {conn.callMode === 'video'
-                                ? 'Answer Video Call'
-                                : 'Answer Voice Call'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Client Ratings & Reviews Feed */}
+                <div className="rounded-2xl bg-white dark:bg-[#0F1524] border border-slate-200 dark:border-slate-800/90 p-6 space-y-4 shadow-xs dark:shadow-none">
+                  <div className="flex items-center justify-between gap-4 pb-3 border-b border-slate-200 dark:border-slate-800/80">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                        Client Ratings &amp; Reviews
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                        Verified client feedback submitted after video or voice sessions.
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300/60 dark:border-amber-400/30 text-xs font-semibold text-amber-800 dark:text-amber-300 tabular-nums shrink-0">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      <span>
+                        {myProfile.averageRating !== null && myProfile.reviewCount > 0
+                          ? `${myProfile.averageRating.toFixed(1)} · ${myProfile.reviewCount} review${myProfile.reviewCount === 1 ? '' : 's'}`
+                          : 'No reviews yet'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {myReviews.length === 0 ? (
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 py-5 text-center">
+                      No client ratings or reviews yet. After ending a call, clients are prompted to leave feedback here.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {myReviews.map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="rounded-xl bg-slate-50 dark:bg-[#131A2C] border border-slate-200 dark:border-slate-800/90 p-4 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {rev.reviewerAlias}
                             </span>
-                          </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              {[1, 2, 3, 4, 5].map((s) => (
+                                <Star
+                                  key={s}
+                                  className={`w-3.5 h-3.5 ${
+                                    s <= rev.rating
+                                      ? 'fill-amber-400 text-amber-400'
+                                      : 'text-slate-300 dark:text-slate-700'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                          {rev.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {rev.tags.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="px-2 py-0.5 rounded-md bg-white dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] text-[10px] font-medium text-slate-700 dark:text-slate-300"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {rev.comment && (
+                            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                              {rev.comment}
+                            </p>
+                          )}
                         </div>
                       ))}
                     </div>

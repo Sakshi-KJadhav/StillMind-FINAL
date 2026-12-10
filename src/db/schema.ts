@@ -145,6 +145,22 @@ export const therapistConnections = pgTable('therapist_connections', {
   durationSeconds: integer('duration_seconds').default(0).notNull(),
 });
 
+export const therapistReviews = pgTable('therapist_reviews', {
+  id: serial('id').primaryKey(),
+  therapistId: integer('therapist_id')
+    .references(() => therapists.id, { onDelete: 'cascade' })
+    .notNull(),
+  clientUserId: integer('client_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  roomCode: text('room_code'),
+  reviewerAlias: text('reviewer_alias').notNull(),
+  rating: integer('rating').notNull(),
+  tags: jsonb('tags').$type<string[]>().default([]).notNull(),
+  comment: text('comment'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(therapySessions),
   authSessions: many(userSessions),
@@ -195,6 +211,7 @@ export const therapistsRelations = relations(therapists, ({ one, many }) => ({
     references: [users.id],
   }),
   connections: many(therapistConnections),
+  reviews: many(therapistReviews),
 }));
 
 export const therapistConnectionsRelations = relations(
@@ -206,6 +223,20 @@ export const therapistConnectionsRelations = relations(
     }),
     clientUser: one(users, {
       fields: [therapistConnections.clientUserId],
+      references: [users.id],
+    }),
+  })
+);
+
+export const therapistReviewsRelations = relations(
+  therapistReviews,
+  ({ one }) => ({
+    therapist: one(therapists, {
+      fields: [therapistReviews.therapistId],
+      references: [therapists.id],
+    }),
+    clientUser: one(users, {
+      fields: [therapistReviews.clientUserId],
       references: [users.id],
     }),
   })

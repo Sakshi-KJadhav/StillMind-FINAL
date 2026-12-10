@@ -51,6 +51,14 @@ function loadStoredTherapistToken(): string | null {
   }
 }
 
+function hasStoredClientCall(): boolean {
+  try {
+    return Boolean(window.sessionStorage.getItem('stillmind_active_client_call_v1'));
+  } catch {
+    return false;
+  }
+}
+
 function getUserPreScreeningKey(uid: string): string {
   return `stillmind_prescreening_u_${uid}`;
 }
@@ -101,7 +109,7 @@ function VoiceCompanionApp() {
     getIdToken,
   } = useAuth();
 
-  const [hasEnteredApp, setHasEnteredApp] = useState(false);
+  const [hasEnteredApp, setHasEnteredApp] = useState(() => hasStoredClientCall());
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('signin');
 
@@ -159,7 +167,7 @@ function VoiceCompanionApp() {
 
   const [activeMode, setActiveMode] = useState<
     'call' | 'chat' | 'therapists' | 'account'
-  >('call');
+  >(() => (hasStoredClientCall() ? 'therapists' : 'call'));
   const [therapistToken, setTherapistToken] = useState<string | null>(() =>
     loadStoredTherapistToken()
   );
@@ -811,6 +819,12 @@ function VoiceCompanionApp() {
         onNavigateSection={(sec) =>
           navigateToPath(sec === 'desk' ? '/therapist-desk' : '/apply-therapist')
         }
+        onSwitchToClientView={() => {
+          setShowOnboarding(false);
+          setActiveMode('therapists');
+          setHasEnteredApp(true);
+          navigateToPath('/');
+        }}
       />
     );
   }
@@ -1074,6 +1088,8 @@ function VoiceCompanionApp() {
               preScreening={preScreeningProfile}
               getIdToken={getIdToken}
               onAcceptReflectionConsent={handleAcceptReflectionConsent}
+              onSaveTherapistToken={handleSaveTherapistToken}
+              onOpenTherapistDesk={() => navigateToPath('/therapist-desk')}
             />
           </main>
         ) : activeMode === 'account' ? (

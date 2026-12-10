@@ -64,6 +64,7 @@ import {
   parseDbThreadId,
 } from './src/db/messages.ts';
 import {
+  appendReflectionToConnection,
   applyAsFreelanceTherapist,
   createTherapistConnection,
   endTherapistConnection,
@@ -71,8 +72,11 @@ import {
   getConnectionByRoomCode,
   getIncomingConnectionsForTherapist,
   getRecommendedTherapists,
+  getTherapistReviews,
   markConnectionActive,
+  submitTherapistReview,
   updateTherapistAvailability,
+  upsertSandboxTestTherapist,
 } from './src/db/therapists.ts';
 import type { TranscriptEntry } from './src/db/schema.ts';
 import {
@@ -90,13 +94,20 @@ import {
   generateSessionReflection,
   liveAi,
 } from './src/server/gemini.ts';
+import { isTestTherapistModeEnabled } from './src/server/testTherapistMode.ts';
 import { detectCrisisKeywords } from './src/shared/crisis.ts';
 import { sanitizePreScreeningProfile } from './src/shared/preScreening.ts';
 import {
   sanitizeConversationHistory,
   type ConversationMessage,
 } from './src/shared/conversation.ts';
-import type { PracticeType, TherapistCallMode } from './src/shared/therapists.ts';
+import {
+  THERAPIST_REVIEW_TAGS,
+  type PracticeType,
+  type SharedReflectionItem,
+  type TherapistCallMode,
+  type TherapistRoomMessage,
+} from './src/shared/therapists.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,6 +150,7 @@ app.get('/api/health', (_req, res) => {
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     emailOtpConfigured: isEmailDeliveryConfigured(),
     emailProvider: getEmailDeliveryProvider(),
+    allowTestTherapistMode: isTestTherapistModeEnabled(),
   });
 });
 
@@ -1275,13 +1287,19 @@ app.get('/api/therapists/recommended', async (req, res) => {
         ? req.query.specialization
         : null;
 
+    const includeTestMode = req.query?.includeTestMode === 'true';
+
     const list = await getRecommendedTherapists({
       availableOnly,
       callMode,
       language,
       specialization,
+      includeTestMode,
     });
-    res.json({ therapists: list });
+    res.json({
+      therapists: list,
+      allowTestTherapistMode: isTestTherapistModeEnabled(),
+    });
   } catch (error: unknown) {
     console.error('Error listing therapists:', error);
     res.status(500).json({ error: 'Failed to load recommended therapists.' });
@@ -1302,6 +1320,7 @@ app.post('/api/therapists/recommended', async (req, res) => {
       typeof req.body?.specialization === 'string'
         ? req.body.specialization
         : null;
+    const includeTestMode = Boolean(req.body?.includeTestMode);
 
     const list = await getRecommendedTherapists({
       preScreening,
@@ -1309,11 +1328,142 @@ app.post('/api/therapists/recommended', async (req, res) => {
       callMode,
       language,
       specialization,
+      includeTestMode,
     });
-    res.json({ therapists: list });
+    res.json({
+      therapists: list,
+      allowTestTherapistMode: isTestTherapistModeEnabled(),
+    });
   } catch (error: unknown) {
     console.error('Error recommending therapists:', error);
     res.status(500).json({ error: 'Failed to load recommended therapists.' });
+  }
+});
+
+// Temporary Sandbox Test Therapist endpoint (strictly gated by ALLOW_TEST_THERAPIST_MODE)
+app.post('/api/therapists/sandbox/session', async (req, res) => {
+  try {
+    if (!isTestTherapistModeEnabled()) {
+      return res.status(403).json({
+        error: 'Test Therapist Mode is disabled in this environment.',
+      });
+    }
+    const fullName =
+      typeof req.body?.fullName === 'string'
+        ? req.body.fullName.trim().slice(0, 80)
+        : undefined;
+    const supportsVideo =
+      typeof req.body?.supportsVideo === 'boolean' ? req.body.supportsVideo : true;
+    const supportsVoice =
+      typeof req.body?.supportsVoice === 'boolean' ? req.body.supportsVoice : true;
+
+    const result = await upsertSandboxTestTherapist({
+      fullName,
+      supportsVideo,
+      supportsVoice,
+    });
+    return res.json(result);
+  } catch (error: unknown) {
+    console.error('Error activating sandbox test therapist:', error);
+    return res.status(500).json({ error: 'Failed to start sandbox therapist session.' });
+  }
+});
+
+// Get public ratings & reviews for a listed therapist
+app.get('/api/therapists/:id/reviews', async (req, res) => {
+  const therapistId = Number(req.params.id);
+  if (!Number.isInteger(therapistId) || therapistId <= 0) {
+    return res.status(400).json({ error: 'Invalid therapist ID.' });
+  }
+
+  try {
+    const data = await getTherapistReviews(therapistId, 30);
+    if (!data) {
+      return res.status(404).json({ error: 'Therapist not found.' });
+    }
+    return res.json(data);
+  } catch (error: unknown) {
+    console.error('Error loading therapist reviews:', error);
+    return res.status(500).json({ error: 'Failed to load reviews.' });
+  }
+});
+
+// Submit a rating & review for a therapist (requires authenticated user or valid session room token)
+app.post('/api/therapists/:id/reviews', optionalAuth, async (req: AuthRequest, res) => {
+  const therapistId = Number(req.params.id);
+  if (!Number.isInteger(therapistId) || therapistId <= 0) {
+    return res.status(400).json({ error: 'Invalid therapist ID.' });
+  }
+
+  try {
+    const rawRating = Number(req.body?.rating);
+    if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) {
+      return res.status(400).json({ error: 'Please select a star rating from 1 to 5.' });
+    }
+
+    const roomCode =
+      typeof req.body?.roomCode === 'string' && req.body.roomCode.trim()
+        ? req.body.roomCode.trim().slice(0, 80)
+        : null;
+    const headerRoomToken =
+      typeof req.headers['x-room-client-token'] === 'string'
+        ? req.headers['x-room-client-token']
+        : null;
+    const bodyRoomToken =
+      typeof req.body?.clientRoomToken === 'string' ? req.body.clientRoomToken : null;
+    const clientRoomToken = headerRoomToken || bodyRoomToken;
+
+    let roomAuthorized = false;
+    if (roomCode && clientRoomToken && verifyRoomClientToken(roomCode, clientRoomToken)) {
+      const conn = await getConnectionByRoomCode(roomCode);
+      if (conn && conn.therapistId === therapistId) {
+        roomAuthorized = true;
+      }
+    }
+
+    if (!req.dbUser && !roomAuthorized) {
+      return res.status(401).json({
+        error: 'Please sign in or complete a session with this therapist to leave a review.',
+      });
+    }
+
+    const allowedTagSet = new Set<string>(THERAPIST_REVIEW_TAGS);
+    const tags = Array.isArray(req.body?.tags)
+      ? req.body.tags
+          .filter((t: unknown): t is string => typeof t === 'string' && allowedTagSet.has(t.trim()))
+          .map((t: string) => t.trim())
+          .slice(0, 5)
+      : [];
+
+    const commentRaw =
+      typeof req.body?.comment === 'string'
+        ? req.body.comment.replace(/\r\n/g, '\n').trim().slice(0, 600)
+        : '';
+    const comment = commentRaw.length > 0 ? commentRaw : null;
+
+    const rawAlias =
+      typeof req.body?.reviewerAlias === 'string' ? req.body.reviewerAlias.trim().slice(0, 60) : '';
+    const reviewerAlias =
+      rawAlias || req.dbUser?.displayName?.trim() || 'Calm Client';
+
+    const result = await submitTherapistReview({
+      therapistId,
+      clientUserId: req.dbUser?.id ?? null,
+      roomCode: roomAuthorized ? roomCode : null,
+      reviewerAlias,
+      rating: rawRating,
+      tags,
+      comment,
+    });
+
+    if ('error' in result) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    return res.status(201).json(result);
+  } catch (error: unknown) {
+    console.error('Error submitting therapist review:', error);
+    return res.status(500).json({ error: 'Unable to save review right now.' });
   }
 });
 
@@ -1324,7 +1474,42 @@ const wss = new WebSocketServer({ noServer: true });
 const therapistWss = new WebSocketServer({ noServer: true });
 
 const therapistDeskSockets = new Map<number, Set<WebSocket>>();
-const callRooms = new Map<string, { client?: WebSocket; therapist?: WebSocket }>();
+const callRooms = new Map<
+  string,
+  {
+    client?: WebSocket;
+    therapist?: WebSocket;
+    clientAlias: string;
+    therapistName: string;
+    messages: TherapistRoomMessage[];
+    instanceIds?: {
+      client?: string;
+      therapist?: string;
+    };
+    leaveTimers?: {
+      client?: ReturnType<typeof setTimeout>;
+      therapist?: ReturnType<typeof setTimeout>;
+    };
+  }
+>();
+
+const WS_LEAVE_GRACE_MS = 8000;
+
+function clearRoomLeaveTimers(room: {
+  leaveTimers?: {
+    client?: ReturnType<typeof setTimeout>;
+    therapist?: ReturnType<typeof setTimeout>;
+  };
+}) {
+  if (room.leaveTimers?.client) {
+    clearTimeout(room.leaveTimers.client);
+    delete room.leaveTimers.client;
+  }
+  if (room.leaveTimers?.therapist) {
+    clearTimeout(room.leaveTimers.therapist);
+    delete room.leaveTimers.therapist;
+  }
+}
 
 function sendWsJson(ws: WebSocket, payload: Record<string, unknown>) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -1355,6 +1540,36 @@ app.post('/api/therapist-connections', optionalAuth, async (req: AuthRequest, re
         ? req.body.clientAlias.trim().slice(0, 60)
         : preScreening?.preferredName || 'Guest';
     const clientReflectionConsent = Boolean(req.body?.clientReflectionConsent);
+    const quickReflectionNote =
+      typeof req.body?.quickReflectionNote === 'string'
+        ? req.body.quickReflectionNote.trim().slice(0, 800)
+        : null;
+    const fallbackTestReflections: SharedReflectionItem[] | null = Array.isArray(
+      req.body?.fallbackTestReflections
+    )
+      ? req.body.fallbackTestReflections
+          .filter(
+            (item: unknown): item is Record<string, unknown> =>
+              typeof item === 'object' && item !== null
+          )
+          .slice(0, 5)
+          .map((item: Record<string, unknown>, idx: number) => ({
+            id: typeof item.id === 'number' ? item.id : idx + 1,
+            startedAt:
+              typeof item.startedAt === 'string'
+                ? item.startedAt
+                : new Date().toISOString(),
+            moodScore:
+              typeof item.moodScore === 'number' ? item.moodScore : null,
+            moodLabel:
+              typeof item.moodLabel === 'string' ? item.moodLabel.slice(0, 120) : null,
+            summary:
+              typeof item.summary === 'string' ? item.summary.slice(0, 800) : null,
+            takeaways: Array.isArray(item.takeaways)
+              ? item.takeaways.map((t) => String(t).slice(0, 200)).slice(0, 5)
+              : [],
+          }))
+      : null;
 
     if (req.dbUser && clientReflectionConsent) {
       await setUserReflectionConsent(req.dbUser.id, true);
@@ -1367,6 +1582,8 @@ app.post('/api/therapist-connections', optionalAuth, async (req: AuthRequest, re
       callMode,
       clientReflectionConsent,
       preScreening,
+      quickReflectionNote,
+      fallbackTestReflections,
     });
 
     if ('error' in created) {
@@ -1461,6 +1678,7 @@ app.post('/api/therapist-connections/:roomCode/end', optionalAuth, async (req: A
 
     const room = callRooms.get(roomCode);
     if (room) {
+      clearRoomLeaveTimers(room);
       if (room.client) sendWsJson(room.client, { type: 'call_ended', roomCode });
       if (room.therapist) sendWsJson(room.therapist, { type: 'call_ended', roomCode });
       callRooms.delete(roomCode);
@@ -1471,6 +1689,22 @@ app.post('/api/therapist-connections/:roomCode/end', optionalAuth, async (req: A
     console.error('Error ending therapist connection:', error);
     return res.status(500).json({ error: 'Failed to end call session.' });
   }
+});
+
+const therapistWssHeartbeat = setInterval(() => {
+  for (const sock of therapistWss.clients) {
+    if (sock.readyState === WebSocket.OPEN) {
+      try {
+        sock.ping();
+      } catch {
+        // Ignore transient ping errors
+      }
+    }
+  }
+}, 25000);
+
+server.on('close', () => {
+  clearInterval(therapistWssHeartbeat);
 });
 
 therapistWss.on('connection', (ws) => {
@@ -1491,16 +1725,30 @@ therapistWss.on('connection', (ws) => {
     }
 
     if (joinedRoomCode && joinedRole) {
-      const room = callRooms.get(joinedRoomCode);
-      if (room && room[joinedRole] === ws) {
-        delete room[joinedRole];
-        const other = joinedRole === 'client' ? room.therapist : room.client;
-        if (other) {
-          sendWsJson(other, { type: 'peer_left', peerRole: joinedRole });
+      const roomCodeSnapshot = joinedRoomCode;
+      const roleSnapshot = joinedRole;
+      const room = callRooms.get(roomCodeSnapshot);
+      if (room && room[roleSnapshot] === ws) {
+        delete room[roleSnapshot];
+        room.leaveTimers = room.leaveTimers ?? {};
+        if (room.leaveTimers[roleSnapshot]) {
+          clearTimeout(room.leaveTimers[roleSnapshot]);
         }
-        if (!room.client && !room.therapist) {
-          callRooms.delete(joinedRoomCode);
-        }
+        // Grace period prevents false 'left the call' alerts on transient proxy/network reconnects
+        room.leaveTimers[roleSnapshot] = setTimeout(() => {
+          const currentRoom = callRooms.get(roomCodeSnapshot);
+          if (!currentRoom) return;
+          if (currentRoom[roleSnapshot]) return; // Reconnected cleanly within grace period
+          const other =
+            roleSnapshot === 'client' ? currentRoom.therapist : currentRoom.client;
+          if (other && other.readyState === WebSocket.OPEN) {
+            sendWsJson(other, { type: 'peer_left', peerRole: roleSnapshot });
+          }
+          if (!currentRoom.client && !currentRoom.therapist) {
+            clearRoomLeaveTimers(currentRoom);
+            callRooms.delete(roomCodeSnapshot);
+          }
+        }, WS_LEAVE_GRACE_MS);
       }
       joinedRoomCode = null;
       joinedRole = null;
@@ -1515,15 +1763,29 @@ therapistWss.on('connection', (ws) => {
       type?: string;
       roomCode?: string;
       role?: 'client' | 'therapist';
+      clientInstanceId?: string;
       idToken?: string;
       therapistToken?: string;
       clientRoomToken?: string;
       payload?: unknown;
       durationSeconds?: number;
+      id?: string;
+      text?: string;
+      reflection?: {
+        moodScore?: number | null;
+        moodLabel?: string | null;
+        summary?: string;
+        takeaways?: string[];
+      };
     };
     try {
       msg = JSON.parse(raw.toString());
     } catch {
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      sendWsJson(ws, { type: 'pong' });
       return;
     }
 
@@ -1605,7 +1867,42 @@ therapistWss.on('connection', (ws) => {
         return;
       }
 
-      const room = callRooms.get(roomCode) ?? {};
+      const room = callRooms.get(roomCode) ?? {
+        clientAlias: conn.clientAlias,
+        therapistName: conn.therapistName,
+        messages: [],
+      };
+      let hadPendingLeaveTimer = false;
+      if (room.leaveTimers?.[role]) {
+        clearTimeout(room.leaveTimers[role]);
+        delete room.leaveTimers[role];
+        hadPendingLeaveTimer = true;
+      }
+
+      const incomingInstanceId =
+        typeof msg.clientInstanceId === 'string' && msg.clientInstanceId.trim()
+          ? msg.clientInstanceId.trim().slice(0, 80)
+          : undefined;
+      const prevInstanceId = room.instanceIds?.[role];
+      const isSameInstanceReconnect = Boolean(
+        incomingInstanceId &&
+          prevInstanceId &&
+          prevInstanceId === incomingInstanceId &&
+          (room[role] !== undefined || hadPendingLeaveTimer)
+      );
+      const hadPriorConnection =
+        room[role] !== undefined || hadPendingLeaveTimer || Boolean(prevInstanceId);
+      const peerRestarted = hadPriorConnection && !isSameInstanceReconnect;
+
+      room.instanceIds = room.instanceIds ?? {};
+      if (incomingInstanceId) {
+        room.instanceIds[role] = incomingInstanceId;
+      } else {
+        delete room.instanceIds[role];
+      }
+
+      room.clientAlias = conn.clientAlias;
+      room.therapistName = conn.therapistName;
       room[role] = ws;
       callRooms.set(roomCode, room);
       joinedRoomCode = roomCode;
@@ -1619,11 +1916,121 @@ therapistWss.on('connection', (ws) => {
         roomCode,
         role,
         peerPresent: Boolean(otherSocket && otherSocket.readyState === WebSocket.OPEN),
+        messages: room.messages,
+        sharedMemorySnapshot: conn.sharedMemorySnapshot,
       });
 
       if (otherSocket && otherSocket.readyState === WebSocket.OPEN) {
         await markConnectionActive(roomCode);
-        sendWsJson(otherSocket, { type: 'peer_joined', peerRole: role });
+        if (!isSameInstanceReconnect) {
+          sendWsJson(otherSocket, {
+            type: 'peer_joined',
+            peerRole: role,
+            peerRestarted,
+          });
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'share_reflection' && joinedRoomCode && msg.reflection) {
+      const room = callRooms.get(joinedRoomCode);
+      if (!room) return;
+      const summary =
+        typeof msg.reflection.summary === 'string'
+          ? msg.reflection.summary.trim().slice(0, 1000)
+          : '';
+      if (!summary) return;
+      const moodLabel =
+        typeof msg.reflection.moodLabel === 'string' && msg.reflection.moodLabel.trim()
+          ? msg.reflection.moodLabel.trim().slice(0, 120)
+          : 'Live Shared Reflection';
+      const moodScore =
+        typeof msg.reflection.moodScore === 'number' &&
+        Number.isFinite(msg.reflection.moodScore)
+          ? Math.max(1, Math.min(10, Math.round(msg.reflection.moodScore)))
+          : null;
+      const takeaways = Array.isArray(msg.reflection.takeaways)
+        ? msg.reflection.takeaways
+            .map((t) => String(t).trim().slice(0, 240))
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+
+      const updatedSnapshot = await appendReflectionToConnection(joinedRoomCode, {
+        moodScore,
+        moodLabel,
+        summary,
+        takeaways,
+      });
+      if (updatedSnapshot) {
+        if (room.client && room.client.readyState === WebSocket.OPEN) {
+          sendWsJson(room.client, {
+            type: 'reflection_updated',
+            roomCode: joinedRoomCode,
+            sharedMemorySnapshot: updatedSnapshot,
+          });
+        }
+        if (room.therapist && room.therapist.readyState === WebSocket.OPEN) {
+          sendWsJson(room.therapist, {
+            type: 'reflection_updated',
+            roomCode: joinedRoomCode,
+            sharedMemorySnapshot: updatedSnapshot,
+          });
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'media_state' && joinedRoomCode && joinedRole && msg.payload) {
+      const room = callRooms.get(joinedRoomCode);
+      if (!room) return;
+      const target = joinedRole === 'client' ? room.therapist : room.client;
+      if (target && target.readyState === WebSocket.OPEN) {
+        sendWsJson(target, {
+          type: 'media_state',
+          from: joinedRole,
+          payload: msg.payload,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'chat_message' && joinedRoomCode && joinedRole) {
+      const room = callRooms.get(joinedRoomCode);
+      if (!room) return;
+      const cleanText =
+        typeof msg.text === 'string' ? msg.text.replace(/\r\n/g, '\n').trim().slice(0, 2000) : '';
+      if (!cleanText) return;
+      const msgId =
+        typeof msg.id === 'string' && msg.id.trim().length > 0
+          ? msg.id.trim().slice(0, 80)
+          : `rm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      if (room.messages.some((m) => m.id === msgId)) return;
+
+      const entry: TherapistRoomMessage = {
+        id: msgId,
+        senderRole: joinedRole,
+        senderName: joinedRole === 'client' ? room.clientAlias : room.therapistName,
+        text: cleanText,
+        timestamp: new Date().toISOString(),
+      };
+      room.messages = [...room.messages, entry].slice(-200);
+
+      if (room.client && room.client.readyState === WebSocket.OPEN) {
+        sendWsJson(room.client, {
+          type: 'chat_message',
+          roomCode: joinedRoomCode,
+          message: entry,
+        });
+      }
+      if (room.therapist && room.therapist.readyState === WebSocket.OPEN) {
+        sendWsJson(room.therapist, {
+          type: 'chat_message',
+          roomCode: joinedRoomCode,
+          message: entry,
+        });
       }
       return;
     }
@@ -1647,6 +2054,7 @@ therapistWss.on('connection', (ws) => {
       await endTherapistConnection(roomCode, msg.durationSeconds);
       const room = callRooms.get(roomCode);
       if (room) {
+        clearRoomLeaveTimers(room);
         if (room.client) sendWsJson(room.client, { type: 'call_ended', roomCode });
         if (room.therapist) sendWsJson(room.therapist, { type: 'call_ended', roomCode });
         callRooms.delete(roomCode);

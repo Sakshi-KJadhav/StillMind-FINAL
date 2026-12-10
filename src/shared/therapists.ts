@@ -7,10 +7,19 @@ export type CredentialStatus =
   | 'verified_licensed'
   | 'verified_counselor'
   | 'pending_review'
-  | 'rejected';
+  | 'rejected'
+  | 'test_sandbox';
 
 export type TherapistCallMode = 'video' | 'voice';
 export type ConnectionStatus = 'waiting' | 'active' | 'ended';
+
+export interface TherapistRoomMessage {
+  id: string;
+  senderRole: 'client' | 'therapist';
+  senderName: string;
+  text: string;
+  timestamp: string;
+}
 
 export interface SharedReflectionItem {
   id: number;
@@ -51,8 +60,20 @@ export interface TherapistProfilePublic {
   supportsVideo: boolean;
   supportsVoice: boolean;
   sessionsCompleted: number;
+  averageRating: number | null;
+  reviewCount: number;
   matchScore?: number;
   matchReasons?: string[];
+}
+
+export interface TherapistReview {
+  id: number;
+  therapistId: number;
+  reviewerAlias: string;
+  rating: number;
+  tags: string[];
+  comment: string | null;
+  createdAt: string;
 }
 
 export interface TherapistSelfProfile extends TherapistProfilePublic {
@@ -140,3 +161,11 @@ export const PRACTICE_TYPE_LABELS: Record<PracticeType, string> = {
   counseling_psychologist: 'Counseling Psychologist',
   wellness_therapist: 'Certified Therapist',
 };
+
+export const THERAPIST_REVIEW_TAGS = [
+  'Felt truly heard',
+  'Calm & grounding presence',
+  'Clear, practical guidance',
+  'Zero judgment',
+  'Helped untangle thoughts',
+] as const;

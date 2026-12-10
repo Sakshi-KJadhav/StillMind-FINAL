@@ -287,23 +287,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     })();
 
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       if (!mounted) return;
       setFirebaseUser(nextUser);
       if (nextUser) {
         customTokenRef.current = null;
         setPasswordUser(null);
-        try {
-          const token = await nextUser.getIdToken();
-          await fetchAccountMeta(token);
-        } catch {
-          // Non-fatal
-        }
       } else if (!customTokenRef.current) {
         setAccountMeta(null);
       }
       firebaseResolved = true;
       maybeFinishLoading();
+
+      if (nextUser) {
+        void nextUser
+          .getIdToken()
+          .then((token) => (mounted ? fetchAccountMeta(token) : null))
+          .catch(() => {
+            // Non-fatal
+          });
+      }
     });
 
     return () => {

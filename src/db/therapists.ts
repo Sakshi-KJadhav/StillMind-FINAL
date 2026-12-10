@@ -1,18 +1,27 @@
 import crypto from 'crypto';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
-import { therapistConnections, therapists, therapySessions } from './schema.ts';
+import { therapistConnections, therapistReviews, therapists, therapySessions } from './schema.ts';
 import {
   PRACTICE_TYPE_LABELS,
+  THERAPIST_LANGUAGE_OPTIONS,
+  THERAPIST_SPECIALIZATIONS,
   type CredentialStatus,
   type PracticeType,
+  type SharedReflectionItem,
   type SharedReflectionSnapshot,
   type TherapistCallMode,
   type TherapistConnectionInfo,
   type TherapistProfilePublic,
+  type TherapistReview,
   type TherapistSelfProfile,
 } from '../shared/therapists.ts';
 import type { PreScreeningProfile } from '../shared/preScreening.ts';
+import {
+  getSandboxTherapistToken,
+  isTestTherapistModeEnabled,
+  SANDBOX_THERAPIST_EMAIL,
+} from '../server/testTherapistMode.ts';
 
 export function hashTherapistToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
@@ -149,9 +158,38 @@ export function evaluateTherapistCredentials(params: {
   };
 }
 
+async function getRatingStatsMap(
+  therapistIds: number[]
+): Promise<Map<number, { averageRating: number | null; reviewCount: number }>> {
+  const map = new Map<number, { averageRating: number | null; reviewCount: number }>();
+  if (therapistIds.length === 0) return map;
+
+  const rows = await db
+    .select({
+      therapistId: therapistReviews.therapistId,
+      reviewCount: sql<number>`count(*)::int`,
+      avgRating: sql<number | null>`round(avg(${therapistReviews.rating})::numeric, 1)::float`,
+    })
+    .from(therapistReviews)
+    .where(inArray(therapistReviews.therapistId, therapistIds))
+    .groupBy(therapistReviews.therapistId);
+
+  for (const r of rows) {
+    const count = Number(r.reviewCount) || 0;
+    const avg = count > 0 && r.avgRating !== null ? Number(r.avgRating) : null;
+    map.set(r.therapistId, { averageRating: avg, reviewCount: count });
+  }
+  return map;
+}
+
 function toPublicTherapist(
   row: typeof therapists.$inferSelect,
-  extras?: { matchScore?: number; matchReasons?: string[] }
+  extras?: {
+    matchScore?: number;
+    matchReasons?: string[];
+    averageRating?: number | null;
+    reviewCount?: number;
+  }
 ): TherapistProfilePublic {
   return {
     id: row.id,
@@ -173,13 +211,19 @@ function toPublicTherapist(
     supportsVideo: row.supportsVideo,
     supportsVoice: row.supportsVoice,
     sessionsCompleted: row.sessionsCompleted,
-    ...(extras ?? {}),
+    averageRating: extras?.averageRating ?? null,
+    reviewCount: extras?.reviewCount ?? 0,
+    ...(extras?.matchScore !== undefined ? { matchScore: extras.matchScore } : {}),
+    ...(extras?.matchReasons !== undefined ? { matchReasons: extras.matchReasons } : {}),
   };
 }
 
-function toSelfTherapist(row: typeof therapists.$inferSelect): TherapistSelfProfile {
+function toSelfTherapist(
+  row: typeof therapists.$inferSelect,
+  ratingStats?: { averageRating: number | null; reviewCount: number }
+): TherapistSelfProfile {
   return {
-    ...toPublicTherapist(row),
+    ...toPublicTherapist(row, ratingStats),
     email: row.email,
     termsAccepted: row.termsAccepted,
     termsAcceptedAt: row.termsAcceptedAt ? row.termsAcceptedAt.toISOString() : null,
@@ -335,7 +379,12 @@ export async function findTherapistForActor(params: {
     .orderBy(desc(therapists.updatedAt))
     .limit(1);
 
-  return row ? toSelfTherapist(row) : null;
+  if (!row) return null;
+  if (row.credentialStatus === 'test_sandbox' && !isTestTherapistModeEnabled()) {
+    return null;
+  }
+  const ratingMap = await getRatingStatsMap([row.id]);
+  return toSelfTherapist(row, ratingMap.get(row.id));
 }
 
 export async function updateTherapistAvailability(params: {
@@ -354,7 +403,8 @@ export async function updateTherapistAvailability(params: {
 
   const isCertified =
     existing.credentialStatus === 'verified_licensed' ||
-    existing.credentialStatus === 'verified_counselor';
+    existing.credentialStatus === 'verified_counselor' ||
+    (isTestTherapistModeEnabled() && existing.credentialStatus === 'test_sandbox');
 
   const [updated] = await db
     .update(therapists)
@@ -385,16 +435,19 @@ export async function getRecommendedTherapists(params: {
   callMode?: TherapistCallMode | null;
   language?: string | null;
   specialization?: string | null;
+  includeTestMode?: boolean;
 }): Promise<TherapistProfilePublic[]> {
+  const allowSandbox = Boolean(
+    params.includeTestMode && isTestTherapistModeEnabled()
+  );
+  const allowedStatuses: CredentialStatus[] = allowSandbox
+    ? ['verified_licensed', 'verified_counselor', 'test_sandbox']
+    : ['verified_licensed', 'verified_counselor'];
+
   const rows = await db
     .select()
     .from(therapists)
-    .where(
-      inArray(therapists.credentialStatus, [
-        'verified_licensed',
-        'verified_counselor',
-      ])
-    );
+    .where(inArray(therapists.credentialStatus, allowedStatuses));
 
   const filtered = rows.filter((row) => {
     if (params.availableOnly && !row.isAvailableNow) return false;
@@ -417,6 +470,8 @@ export async function getRecommendedTherapists(params: {
   const detailQuery = params.preScreening?.reasonDetails?.toLowerCase() ?? '';
   const userRegion = params.preScreening?.region?.toLowerCase() ?? '';
 
+  const ratingMap = await getRatingStatsMap(filtered.map((r) => r.id));
+
   const scored = filtered.map((row) => {
     let score = 0;
     const reasons: string[] = [];
@@ -426,7 +481,10 @@ export async function getRecommendedTherapists(params: {
       reasons.push('Available right now');
     }
 
-    if (row.credentialStatus === 'verified_licensed') {
+    if (row.credentialStatus === 'test_sandbox') {
+      score += 10;
+      reasons.push('[Test Mode] Temporary Experiment Sandbox');
+    } else if (row.credentialStatus === 'verified_licensed') {
       score += 25;
       reasons.push(
         `${PRACTICE_TYPE_LABELS[row.practiceType as PracticeType] || 'Licensed'} · ${row.licenseBody}`
@@ -460,12 +518,19 @@ export async function getRecommendedTherapists(params: {
       score += 8;
     }
 
+    const stats = ratingMap.get(row.id) ?? { averageRating: null, reviewCount: 0 };
+    if (stats.averageRating !== null && stats.reviewCount > 0) {
+      score += Math.round(stats.averageRating * 3);
+    }
+
     score += Math.min(15, row.yearsExperience * 2);
 
     return {
       profile: toPublicTherapist(row, {
         matchScore: score,
         matchReasons: reasons,
+        averageRating: stats.averageRating,
+        reviewCount: stats.reviewCount,
       }),
       score,
     };
@@ -489,6 +554,8 @@ export async function createTherapistConnection(params: {
   callMode: TherapistCallMode;
   clientReflectionConsent: boolean;
   preScreening: PreScreeningProfile | null;
+  quickReflectionNote?: string | null;
+  fallbackTestReflections?: SharedReflectionItem[] | null;
 }): Promise<TherapistConnectionInfo | { error: string; status: number }> {
   if (!params.clientReflectionConsent) {
     return {
@@ -504,9 +571,13 @@ export async function createTherapistConnection(params: {
     .where(eq(therapists.id, params.therapistId))
     .limit(1);
 
+  const isAllowedSandbox =
+    isTestTherapistModeEnabled() && therapist?.credentialStatus === 'test_sandbox';
+
   if (
     !therapist ||
-    (therapist.credentialStatus !== 'verified_licensed' &&
+    (!isAllowedSandbox &&
+      therapist.credentialStatus !== 'verified_licensed' &&
       therapist.credentialStatus !== 'verified_counselor')
   ) {
     return {
@@ -535,7 +606,7 @@ export async function createTherapistConnection(params: {
     };
   }
 
-  let reflections: SharedReflectionSnapshot['reflections'] = [];
+  let reflections: SharedReflectionItem[] = [];
   if (params.clientUserId) {
     const saved = await db
       .select({
@@ -559,6 +630,35 @@ export async function createTherapistConnection(params: {
       summary: s.summary,
       takeaways: Array.isArray(s.takeaways) ? s.takeaways : [],
     }));
+  }
+
+  const noteClean =
+    typeof params.quickReflectionNote === 'string'
+      ? params.quickReflectionNote.trim().slice(0, 800)
+      : '';
+  if (noteClean) {
+    reflections = [
+      {
+        id: Date.now(),
+        startedAt: new Date().toISOString(),
+        moodScore: null,
+        moodLabel: params.preScreening?.mindsetLabel || 'Pre-Session Reflection Note',
+        summary: noteClean,
+        takeaways: params.preScreening?.primaryReason
+          ? [`Current focus: ${params.preScreening.primaryReason}`]
+          : [],
+      },
+      ...reflections,
+    ].slice(0, 6);
+  }
+
+  if (
+    reflections.length === 0 &&
+    isAllowedSandbox &&
+    Array.isArray(params.fallbackTestReflections) &&
+    params.fallbackTestReflections.length > 0
+  ) {
+    reflections = params.fallbackTestReflections.slice(0, 5);
   }
 
   const snapshot: SharedReflectionSnapshot = {
@@ -722,4 +822,306 @@ export async function endTherapistConnection(
     .where(eq(therapists.id, existing.therapistId));
 
   return true;
+}
+
+export async function upsertSandboxTestTherapist(params?: {
+  fullName?: string;
+  supportsVideo?: boolean;
+  supportsVoice?: boolean;
+}): Promise<{
+  therapist: TherapistSelfProfile;
+  therapistToken: string;
+}> {
+  if (!isTestTherapistModeEnabled()) {
+    throw new Error('Test Therapist Mode is disabled.');
+  }
+
+  const rawToken = getSandboxTherapistToken();
+  const tokenHash = hashTherapistToken(rawToken);
+  const now = new Date();
+  const requestedName = params?.fullName?.trim();
+  const cleanName = requestedName
+    ? requestedName.includes('[Test Mode]')
+      ? requestedName.slice(0, 80)
+      : `[Test Mode] ${requestedName}`.slice(0, 80)
+    : '[Test Mode] Sandbox Therapist';
+
+  const [existing] = await db
+    .select()
+    .from(therapists)
+    .where(sql`lower(${therapists.email}) = ${SANDBOX_THERAPIST_EMAIL}`)
+    .limit(1);
+
+  if (existing) {
+    const [updated] = await db
+      .update(therapists)
+      .set({
+        fullName: requestedName ? cleanName : existing.fullName,
+        accessTokenHash: tokenHash,
+        credentialStatus: 'test_sandbox',
+        verificationNotes:
+          'Temporary Test/Sandbox profile for two-tester experiment mode (ALLOW_TEST_THERAPIST_MODE).',
+        isAvailableNow: true,
+        supportsVideo: params?.supportsVideo ?? true,
+        supportsVoice: params?.supportsVoice ?? true,
+        updatedAt: now,
+      })
+      .where(eq(therapists.id, existing.id))
+      .returning();
+
+    return {
+      therapist: toSelfTherapist(updated),
+      therapistToken: rawToken,
+    };
+  }
+
+  const [created] = await db
+    .insert(therapists)
+    .values({
+      userId: null,
+      fullName: cleanName,
+      email: SANDBOX_THERAPIST_EMAIL,
+      accessTokenHash: tokenHash,
+      practiceType: 'counseling_psychologist',
+      qualification: 'Test Mode Sandbox (Non-Clinical)',
+      licenseBody: 'StillMind Test Sandbox',
+      licenseNumber: 'TEST-SANDBOX-01',
+      yearsExperience: 1,
+      supervisedHours: 0,
+      specializations: [...THERAPIST_SPECIALIZATIONS],
+      languages: [...THERAPIST_LANGUAGE_OPTIONS],
+      region: 'Test Sandbox (Global)',
+      bio: 'Temporary sandbox therapist profile for testing live video, voice, messaging, and automatic reflection sharing between two testers before certified practitioners join.',
+      sessionFeeInr: 0,
+      offersDiscoveryCall: true,
+      credentialStatus: 'test_sandbox',
+      verificationNotes:
+        'Temporary Test/Sandbox profile for two-tester experiment mode (ALLOW_TEST_THERAPIST_MODE).',
+      termsAccepted: true,
+      termsAcceptedAt: now,
+      isAvailableNow: true,
+      supportsVideo: params?.supportsVideo ?? true,
+      supportsVoice: params?.supportsVoice ?? true,
+    })
+    .returning();
+
+  return {
+    therapist: toSelfTherapist(created),
+    therapistToken: rawToken,
+  };
+}
+
+export async function appendReflectionToConnection(
+  roomCode: string,
+  item: {
+    moodScore: number | null;
+    moodLabel: string | null;
+    summary: string;
+    takeaways: string[];
+  }
+): Promise<SharedReflectionSnapshot | null> {
+  const [existing] = await db
+    .select()
+    .from(therapistConnections)
+    .where(eq(therapistConnections.roomCode, roomCode))
+    .limit(1);
+
+  if (!existing) return null;
+
+  const base: SharedReflectionSnapshot = existing.sharedMemorySnapshot ?? {
+    sharedAt: new Date().toISOString(),
+    clientAlias: existing.clientAlias,
+    reflections: [],
+  };
+
+  const newEntry: SharedReflectionItem = {
+    id: Date.now(),
+    startedAt: new Date().toISOString(),
+    moodScore: item.moodScore,
+    moodLabel: item.moodLabel,
+    summary: item.summary,
+    takeaways: item.takeaways,
+  };
+
+  const updatedSnapshot: SharedReflectionSnapshot = {
+    ...base,
+    sharedAt: new Date().toISOString(),
+    reflections: [newEntry, ...(base.reflections ?? [])].slice(0, 10),
+  };
+
+  await db
+    .update(therapistConnections)
+    .set({ sharedMemorySnapshot: updatedSnapshot })
+    .where(eq(therapistConnections.id, existing.id));
+
+  return updatedSnapshot;
+}
+
+export async function getTherapistReviews(
+  therapistId: number,
+  limit = 30
+): Promise<{
+  averageRating: number | null;
+  reviewCount: number;
+  reviews: TherapistReview[];
+} | null> {
+  const [therapist] = await db
+    .select({
+      id: therapists.id,
+      credentialStatus: therapists.credentialStatus,
+    })
+    .from(therapists)
+    .where(eq(therapists.id, therapistId))
+    .limit(1);
+
+  const isAllowedSandbox =
+    isTestTherapistModeEnabled() && therapist?.credentialStatus === 'test_sandbox';
+
+  if (
+    !therapist ||
+    (!isAllowedSandbox &&
+      therapist.credentialStatus !== 'verified_licensed' &&
+      therapist.credentialStatus !== 'verified_counselor')
+  ) {
+    return null;
+  }
+
+  const statsMap = await getRatingStatsMap([therapistId]);
+  const stats = statsMap.get(therapistId) ?? { averageRating: null, reviewCount: 0 };
+
+  const rows = await db
+    .select()
+    .from(therapistReviews)
+    .where(eq(therapistReviews.therapistId, therapistId))
+    .orderBy(desc(therapistReviews.createdAt))
+    .limit(Math.max(1, Math.min(50, limit)));
+
+  return {
+    averageRating: stats.averageRating,
+    reviewCount: stats.reviewCount,
+    reviews: rows.map((r) => ({
+      id: r.id,
+      therapistId: r.therapistId,
+      reviewerAlias: r.reviewerAlias,
+      rating: r.rating,
+      tags: Array.isArray(r.tags) ? r.tags : [],
+      comment: r.comment,
+      createdAt: r.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function submitTherapistReview(params: {
+  therapistId: number;
+  clientUserId: number | null;
+  roomCode: string | null;
+  reviewerAlias: string;
+  rating: number;
+  tags: string[];
+  comment: string | null;
+}): Promise<
+  | {
+      review: TherapistReview;
+      averageRating: number | null;
+      reviewCount: number;
+    }
+  | { error: string; status: number }
+> {
+  const [therapist] = await db
+    .select({
+      id: therapists.id,
+      credentialStatus: therapists.credentialStatus,
+    })
+    .from(therapists)
+    .where(eq(therapists.id, params.therapistId))
+    .limit(1);
+
+  const isAllowedSandbox =
+    isTestTherapistModeEnabled() && therapist?.credentialStatus === 'test_sandbox';
+
+  if (
+    !therapist ||
+    (!isAllowedSandbox &&
+      therapist.credentialStatus !== 'verified_licensed' &&
+      therapist.credentialStatus !== 'verified_counselor')
+  ) {
+    return { status: 404, error: 'Therapist not found.' };
+  }
+
+  let savedRow: typeof therapistReviews.$inferSelect;
+
+  if (params.roomCode) {
+    const [existingForRoom] = await db
+      .select()
+      .from(therapistReviews)
+      .where(
+        and(
+          eq(therapistReviews.therapistId, params.therapistId),
+          eq(therapistReviews.roomCode, params.roomCode)
+        )
+      )
+      .limit(1);
+
+    if (existingForRoom) {
+      const [updated] = await db
+        .update(therapistReviews)
+        .set({
+          rating: params.rating,
+          tags: params.tags,
+          comment: params.comment,
+          reviewerAlias: params.reviewerAlias,
+        })
+        .where(eq(therapistReviews.id, existingForRoom.id))
+        .returning();
+      savedRow = updated;
+    } else {
+      const [inserted] = await db
+        .insert(therapistReviews)
+        .values({
+          therapistId: params.therapistId,
+          clientUserId: params.clientUserId,
+          roomCode: params.roomCode,
+          reviewerAlias: params.reviewerAlias,
+          rating: params.rating,
+          tags: params.tags,
+          comment: params.comment,
+        })
+        .returning();
+      savedRow = inserted;
+    }
+  } else {
+    const [inserted] = await db
+      .insert(therapistReviews)
+      .values({
+        therapistId: params.therapistId,
+        clientUserId: params.clientUserId,
+        roomCode: null,
+        reviewerAlias: params.reviewerAlias,
+        rating: params.rating,
+        tags: params.tags,
+        comment: params.comment,
+      })
+      .returning();
+    savedRow = inserted;
+  }
+
+  const statsMap = await getRatingStatsMap([params.therapistId]);
+  const stats = statsMap.get(params.therapistId) ?? {
+    averageRating: params.rating,
+    reviewCount: 1,
+  };
+
+  return {
+    review: {
+      id: savedRow.id,
+      therapistId: savedRow.therapistId,
+      reviewerAlias: savedRow.reviewerAlias,
+      rating: savedRow.rating,
+      tags: Array.isArray(savedRow.tags) ? savedRow.tags : [],
+      comment: savedRow.comment,
+      createdAt: savedRow.createdAt.toISOString(),
+    },
+    averageRating: stats.averageRating,
+    reviewCount: stats.reviewCount,
+  };
 }
