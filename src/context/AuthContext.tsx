@@ -27,6 +27,7 @@ export interface OtpRequestResult {
   sent: boolean;
   delivery: 'email' | 'preview';
   expiresInSeconds: number;
+  deliveryWarning?: string;
   previewOtp?: string;
 }
 

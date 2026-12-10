@@ -75,6 +75,7 @@ export function AuthModal({
   const [deliveryMode, setDeliveryMode] = useState<'email' | 'preview' | null>(
     null
   );
+  const [deliveryWarning, setDeliveryWarning] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
 
   const [busy, setBusy] = useState(false);
@@ -90,6 +91,7 @@ export function AuthModal({
       setOtpRequested(false);
       setPreviewOtp(null);
       setDeliveryMode(null);
+      setDeliveryWarning(null);
     }
   }, [open, initialTab]);
 
@@ -130,6 +132,7 @@ export function AuthModal({
     setOtpRequested(false);
     setPreviewOtp(null);
     setDeliveryMode(null);
+    setDeliveryWarning(null);
   };
 
   const handleGoogleClick = async () => {
@@ -194,6 +197,7 @@ export function AuthModal({
       const res = await onRequestSignupOtp(email, password);
       setOtpRequested(true);
       setDeliveryMode(res.delivery);
+      setDeliveryWarning(res.deliveryWarning ?? null);
       setPreviewOtp(res.previewOtp ?? null);
       setResendCooldown(30);
     } catch (err: unknown) {
@@ -242,6 +246,7 @@ export function AuthModal({
       const res = await onRequestResetOtp(email);
       setOtpRequested(true);
       setDeliveryMode(res.delivery);
+      setDeliveryWarning(res.deliveryWarning ?? null);
       setPreviewOtp(res.previewOtp ?? null);
       setResendCooldown(30);
     } catch (err: unknown) {
@@ -708,8 +713,9 @@ export function AuthModal({
               </div>
               {deliveryMode !== 'email' && (
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Email sending isn&apos;t configured on this server yet, so no
-                  email was sent to your inbox. Use the code below to verify:
+                  {deliveryWarning
+                    ? deliveryWarning
+                    : "Email sending isn't configured on this server yet, so no email was sent to your inbox. Use the code below to verify:"}
                 </p>
               )}
               {previewOtp && (
@@ -839,54 +845,69 @@ export function AuthModal({
               </p>
             )}
 
-            <form
-              onSubmit={
-                otpRequested ? handleVerifyResetSubmit : handleRequestResetOtp
-              }
-              className="space-y-4"
-            >
-              <div>
-                <label
-                  htmlFor="auth-reset-email"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  Registered Email Address
-                </label>
-                <input
-                  id="auth-reset-email"
-                  type="email"
-                  required
-                  disabled={otpRequested}
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    setError(null);
-                  }}
-                  placeholder="you@example.com"
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
-                />
-              </div>
+            {(emailOtpConfigured || otpRequested) && (
+              <form
+                onSubmit={
+                  otpRequested ? handleVerifyResetSubmit : handleRequestResetOtp
+                }
+                className="space-y-4"
+              >
+                <div>
+                  <label
+                    htmlFor="auth-reset-email"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Registered Email Address
+                  </label>
+                  <input
+                    id="auth-reset-email"
+                    type="email"
+                    required
+                    disabled={otpRequested}
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setError(null);
+                    }}
+                    placeholder="you@example.com"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                  />
+                </div>
 
-              {otpRequested && (
-                <>
-                  <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
-                    <div className="flex items-center gap-2 font-medium text-teal-700 dark:text-[#5EEAD4]">
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>
-                        {deliveryMode === 'email'
-                          ? `6-digit OTP sent to ${email}`
-                          : `Preview OTP ready for ${email}`}
-                      </span>
-                    </div>
-                    {previewOtp && (
-                      <div className="pt-1 text-slate-700 dark:text-slate-300">
-                        Preview OTP code:{' '}
-                        <span className="font-mono font-semibold text-slate-950 dark:text-white tracking-widest">
-                          {previewOtp}
+                {otpRequested && (
+                  <>
+                    <div className="rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                      <div className="flex items-center gap-2 font-medium text-teal-700 dark:text-[#5EEAD4]">
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
+                        <span>
+                          {deliveryMode === 'email'
+                            ? `6-digit OTP sent to ${email}`
+                            : `On-screen reset code ready for ${email}`}
                         </span>
                       </div>
-                    )}
-                  </div>
+                      {deliveryMode !== 'email' && deliveryWarning && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                          {deliveryWarning}
+                        </p>
+                      )}
+                      {previewOtp && (
+                        <div className="pt-1 flex items-center justify-between gap-3 rounded-lg bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-800 px-3 py-2">
+                          <span className="font-mono text-base font-bold text-slate-950 dark:text-white tracking-[0.28em]">
+                            {previewOtp}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOtp(previewOtp);
+                              setError(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white dark:bg-[#5EEAD4] dark:hover:bg-[#7CF2DF] dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                          >
+                            Fill code
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
                   <div>
                     <label
@@ -1028,28 +1049,41 @@ export function AuthModal({
                 </button>
               ) : null}
 
-              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 pt-1">
+                <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => switchTab('signin')}
+                    className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    Back to Login
+                  </button>
+                  {otpRequested && (
+                    <button
+                      type="button"
+                      disabled={busy || resendCooldown > 0}
+                      onClick={(e) => void handleRequestResetOtp(e)}
+                      className="text-teal-700 hover:text-teal-900 dark:text-[#5EEAD4] dark:hover:text-[#99F6E4] disabled:text-slate-400 dark:disabled:text-slate-500 transition-colors cursor-pointer"
+                    >
+                      {resendCooldown > 0
+                        ? `Resend in ${resendCooldown}s`
+                        : 'Resend OTP'}
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+
+            {!emailOtpConfigured && !otpRequested && (
+              <div className="pt-1">
                 <button
                   type="button"
                   onClick={() => switchTab('signin')}
-                  className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                  className="text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 transition-colors cursor-pointer"
                 >
                   Back to Login
                 </button>
-                {otpRequested && (
-                  <button
-                    type="button"
-                    disabled={busy || resendCooldown > 0}
-                    onClick={(e) => void handleRequestResetOtp(e)}
-                    className="text-teal-700 hover:text-teal-900 dark:text-[#5EEAD4] dark:hover:text-[#99F6E4] disabled:text-slate-400 dark:disabled:text-slate-500 transition-colors cursor-pointer"
-                  >
-                    {resendCooldown > 0
-                      ? `Resend in ${resendCooldown}s`
-                      : 'Resend OTP'}
-                  </button>
-                )}
               </div>
-            </form>
+            )}
           </div>
         )}
       </div>

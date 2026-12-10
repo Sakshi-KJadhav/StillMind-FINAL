@@ -117,6 +117,9 @@ export function AccountSection({
   const [otpDelivery, setOtpDelivery] = useState<'email' | 'preview' | null>(
     null
   );
+  const [otpDeliveryWarning, setOtpDeliveryWarning] = useState<string | null>(
+    null
+  );
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -426,6 +429,7 @@ export function AccountSection({
                             const res = await onRequestPasswordOtp();
                             setOtpSent(true);
                             setOtpDelivery(res.delivery);
+                            setOtpDeliveryWarning(res.deliveryWarning ?? null);
                             setOtpPreview(res.previewOtp ?? null);
                           } catch (err: unknown) {
                             setPasswordError(
@@ -456,7 +460,9 @@ export function AccountSection({
                           <div>
                             {otpDelivery === 'email'
                               ? `We emailed a 6-digit verification code to ${user.email}.`
-                              : "Email delivery isn't configured yet, so no email was sent to your inbox. Use this on-screen code to verify:"}
+                              : otpDeliveryWarning
+                                ? otpDeliveryWarning
+                                : "Email delivery isn't configured yet, so no email was sent to your inbox. Use this on-screen code to verify:"}
                           </div>
                           {otpPreview && (
                             <div className="flex items-center justify-between gap-3 rounded-lg bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-800 px-3 py-2">

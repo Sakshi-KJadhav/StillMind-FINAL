@@ -29,6 +29,7 @@ import {
 import {
   generateOpaqueSessionToken,
   generateSixDigitOtp,
+  getEmailDeliveryProvider,
   hashOtpCode,
   hashPassword,
   hashSessionToken,
@@ -137,6 +138,7 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     emailOtpConfigured: isEmailDeliveryConfigured(),
+    emailProvider: getEmailDeliveryProvider(),
   });
 });
 
@@ -239,6 +241,7 @@ app.post('/api/auth/register/request-otp', async (req, res) => {
       sent: true,
       delivery: deliveryResult.delivery,
       expiresInSeconds: OTP_TTL_SECONDS,
+      ...(deliveryResult.warning ? { deliveryWarning: deliveryResult.warning } : {}),
       ...(deliveryResult.delivery === 'preview' ? { previewOtp: otpCode } : {}),
     });
   } catch (error: unknown) {
@@ -411,6 +414,7 @@ app.post('/api/auth/password/request-otp', requireAuth, async (req: AuthRequest,
       sent: true,
       delivery: deliveryResult.delivery,
       expiresInSeconds: OTP_TTL_SECONDS,
+      ...(deliveryResult.warning ? { deliveryWarning: deliveryResult.warning } : {}),
       ...(deliveryResult.delivery === 'preview' ? { previewOtp: otpCode } : {}),
     });
   } catch (error: unknown) {
@@ -530,11 +534,16 @@ app.post('/api/auth/reset/request-otp', async (req, res) => {
       sent: true,
       delivery: deliveryResult.delivery,
       expiresInSeconds: OTP_TTL_SECONDS,
+      ...(deliveryResult.warning ? { deliveryWarning: deliveryResult.warning } : {}),
       ...(deliveryResult.delivery === 'preview' ? { previewOtp: otpCode } : {}),
     });
   } catch (error: unknown) {
     console.error('Error requesting reset OTP:', error);
-    return res.status(500).json({ error: 'Could not process password reset request.' });
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Could not process password reset request.';
+    return res.status(500).json({ error: msg });
   }
 });
 

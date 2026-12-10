@@ -239,20 +239,55 @@ function isRealEnvValue(val: string | undefined): val is string {
   return true;
 }
 
-export function isEmailDeliveryConfigured(): boolean {
-  const resendKey = process.env.RESEND_API_KEY;
-  const hasResend = isRealEnvValue(resendKey) && resendKey.trim().startsWith('re_');
+export function getEmailDeliveryProvider(): 'smtp' | 'resend' | 'none' {
   const hasSmtp =
     isRealEnvValue(process.env.SMTP_USER) &&
     isRealEnvValue(process.env.SMTP_PASS);
-  return hasResend || hasSmtp;
+  if (hasSmtp) return 'smtp';
+  const resendKey = process.env.RESEND_API_KEY;
+  if (isRealEnvValue(resendKey) && resendKey.trim().startsWith('re_')) {
+    return 'resend';
+  }
+  return 'none';
+}
+
+export function isEmailDeliveryConfigured(): boolean {
+  return getEmailDeliveryProvider() !== 'none';
+}
+
+function formatEmailSendError(rawMessage: string, provider: 'smtp' | 'resend'): string {
+  const msg = rawMessage.trim();
+  if (provider === 'resend') {
+    if (
+      msg.includes('only send testing emails to your own email address') ||
+      msg.includes('verify a domain')
+    ) {
+      return 'Resend sandbox restriction: your RESEND_API_KEY can only email your own Resend account email until you verify a custom domain in Resend and set RESEND_FROM_EMAIL (e.g. StillMind <noreply@yourdomain.com>).';
+    }
+    if (msg.toLowerCase().includes('api key is invalid')) {
+      return 'Resend rejected RESEND_API_KEY as invalid. Check Settings > Secrets.';
+    }
+    return `Resend email error: ${msg}`;
+  }
+
+  if (msg.includes('ENOTFOUND') || msg.includes('EAI_AGAIN')) {
+    return 'Invalid SMTP_HOST hostname: enter only a mail server hostname such as smtp.gmail.com (without https://), or clear SMTP_* secrets and use RESEND_API_KEY.';
+  }
+  if (
+    msg.includes('535') ||
+    msg.toLowerCase().includes('invalid login') ||
+    msg.toLowerCase().includes('username and password not accepted')
+  ) {
+    return 'SMTP login rejected: verify SMTP_USER and use a 16-character Google App Password (not your regular Gmail password) in SMTP_PASS.';
+  }
+  return `SMTP email error: ${msg}`;
 }
 
 export async function sendOtpEmail(params: {
   to: string;
   code: string;
   purpose: OtpPurpose;
-}): Promise<{ delivery: 'email' | 'preview' }> {
+}): Promise<{ delivery: 'email' | 'preview'; warning?: string }> {
   const subjectMap: Record<OtpPurpose, string> = {
     signup: 'Your StillMind verification code',
     set_password: 'Confirm your StillMind password update',
@@ -276,11 +311,16 @@ export async function sendOtpEmail(params: {
         ? process.env.SMTP_HOST.trim()
         : 'smtp.gmail.com';
       const smtpPort = Number(process.env.SMTP_PORT) || 465;
+      const rawPass = smtpPass.trim();
+      const normalizedPass =
+        smtpHost.includes('gmail') && /^[a-z]{4}(\s+[a-z]{4}){3}$/i.test(rawPass)
+          ? rawPass.replace(/\s+/g, '')
+          : rawPass;
       const transporter = nodemailer.default.createTransport({
         host: smtpHost,
         port: smtpPort,
         secure: smtpPort === 465,
-        auth: { user: smtpUser.trim(), pass: smtpPass.trim() },
+        auth: { user: smtpUser.trim(), pass: normalizedPass },
       });
       const fromAddr = isRealEnvValue(process.env.SMTP_FROM)
         ? process.env.SMTP_FROM.trim()
@@ -293,14 +333,15 @@ export async function sendOtpEmail(params: {
       });
       return { delivery: 'email' };
     } catch (smtpErr) {
+      const friendly = formatEmailSendError(
+        smtpErr instanceof Error ? smtpErr.message : String(smtpErr),
+        'smtp'
+      );
       if (process.env.NODE_ENV !== 'production') {
-        console.warn(
-          'SMTP email delivery failed in preview; falling back to preview OTP:',
-          smtpErr instanceof Error ? smtpErr.message : smtpErr
-        );
-        return { delivery: 'preview' };
+        console.warn('SMTP email delivery failed in preview:', friendly);
+        return { delivery: 'preview', warning: friendly };
       }
-      throw smtpErr;
+      throw new Error(friendly);
     }
   }
 
@@ -338,16 +379,15 @@ export async function sendOtpEmail(params: {
     } catch {
       // Keep raw body text
     }
-    if (process.env.NODE_ENV !== 'production') {
-      console.warn(
-        `Resend email delivery failed (${response.status}); falling back to preview OTP:`,
-        parsedMessage
-      );
-      return { delivery: 'preview' };
-    }
-    throw new Error(
-      `Email delivery failed (${response.status}): ${parsedMessage || 'Check your RESEND_API_KEY and verified RESEND_FROM_EMAIL domain, or configure SMTP_USER and SMTP_PASS.'}`
+    const friendly = formatEmailSendError(
+      parsedMessage || `HTTP ${response.status}`,
+      'resend'
     );
+    if (process.env.NODE_ENV !== 'production') {
+      console.warn('Resend email delivery failed in preview:', friendly);
+      return { delivery: 'preview', warning: friendly };
+    }
+    throw new Error(friendly);
   }
 
   return { delivery: 'email' };
