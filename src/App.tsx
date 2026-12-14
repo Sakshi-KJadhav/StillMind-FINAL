@@ -35,6 +35,10 @@ import {
   type ChatThreadSummary,
   type ConversationMessage,
 } from './shared/conversation';
+import {
+  COMMUNICATION_TONE_OPTIONS,
+  type ClientAiCarePlan,
+} from './shared/therapists';
 import type { TranscriptEntry } from './db/schema';
 
 const LEGACY_PRESCREENING_KEY = 'stillmind_prescreening_v1';
@@ -171,11 +175,77 @@ function VoiceCompanionApp() {
   const [therapistToken, setTherapistToken] = useState<string | null>(() =>
     loadStoredTherapistToken()
   );
+  const [therapistIsOnline, setTherapistIsOnline] = useState(false);
+
+  // If a therapist went Online and switched views within the same tab, keep heartbeat alive and set Offline on tab close
+  useEffect(() => {
+    if (!therapistToken || !therapistIsOnline) return;
+    if (currentPath === '/apply-therapist' || currentPath === '/therapist-desk') {
+      return;
+    }
+
+    const pingHeartbeat = () => {
+      fetch('/api/therapists/me/heartbeat', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Therapist-Token': therapistToken,
+        },
+        body: JSON.stringify({ therapistToken }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && d.isAvailableNow === false) {
+            setTherapistIsOnline(false);
+          }
+        })
+        .catch(() => undefined);
+    };
+    const id = window.setInterval(pingHeartbeat, 15000);
+
+    let sent = false;
+    const sendOfflineBeacon = () => {
+      if (sent) return;
+      sent = true;
+      if (navigator.sendBeacon) {
+        try {
+          navigator.sendBeacon(
+            '/api/therapists/me/offline',
+            new Blob([JSON.stringify({ therapistToken })], {
+              type: 'application/json',
+            })
+          );
+          return;
+        } catch {
+          // Fall through
+        }
+      }
+      fetch('/api/therapists/me/offline', {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Therapist-Token': therapistToken,
+        },
+        body: JSON.stringify({ therapistToken }),
+      }).catch(() => undefined);
+    };
+
+    window.addEventListener('pagehide', sendOfflineBeacon);
+    window.addEventListener('beforeunload', sendOfflineBeacon);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('pagehide', sendOfflineBeacon);
+      window.removeEventListener('beforeunload', sendOfflineBeacon);
+    };
+  }, [therapistToken, therapistIsOnline, currentPath]);
   const [accountSection, setAccountSection] =
     useState<AccountSectionTab>('profile');
 
   const [remoteThreads, setRemoteThreads] = useState<ChatThreadSummary[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
+  const [activeCarePlans, setActiveCarePlans] = useState<ClientAiCarePlan[]>([]);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
@@ -470,6 +540,7 @@ function VoiceCompanionApp() {
     if (!user) {
       setRemoteThreads([]);
       setThreadsLoading(false);
+      setActiveCarePlans([]);
       setActiveThreadId(null);
       activeThreadIdRef.current = null;
       setConversationThread([]);
@@ -486,10 +557,22 @@ function VoiceCompanionApp() {
           'X-Requested-With': 'XMLHttpRequest',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         };
-        const chatsRes = await fetch('/api/chats', {
-          credentials: 'include',
-          headers: authHeaders,
-        });
+        const [chatsRes, careRes] = await Promise.all([
+          fetch('/api/chats', {
+            credentials: 'include',
+            headers: authHeaders,
+          }),
+          fetch('/api/care-plan', {
+            credentials: 'include',
+            headers: authHeaders,
+          }),
+        ]);
+        if (careRes.ok && !cancelled) {
+          const careData = await careRes.json();
+          setActiveCarePlans(
+            Array.isArray(careData.carePlans) ? careData.carePlans : []
+          );
+        }
         if (!chatsRes.ok || cancelled) return;
         const chatsData = await chatsRes.json();
         const threads: ChatThreadSummary[] = Array.isArray(chatsData.threads)
@@ -825,6 +908,7 @@ function VoiceCompanionApp() {
           setHasEnteredApp(true);
           navigateToPath('/');
         }}
+        onTherapistOnlineChange={setTherapistIsOnline}
       />
     );
   }
@@ -1068,6 +1152,7 @@ function VoiceCompanionApp() {
               isSending={isSendingChat}
               error={chatError}
               preScreening={preScreeningProfile}
+              activeCarePlans={activeCarePlans}
               isCallActive={isActiveCall}
               onSendMessage={handleSendChatMessage}
               onNewChat={async () => handleNewChat()}
@@ -1113,6 +1198,7 @@ function VoiceCompanionApp() {
               onSignOut={async () => {
                 setPreScreeningProfile(null);
                 setRemoteThreads([]);
+                setActiveCarePlans([]);
                 setActiveThreadId(null);
                 activeThreadIdRef.current = null;
                 setConversationThread([]);
@@ -1193,6 +1279,19 @@ function VoiceCompanionApp() {
                     ? 'Tap below to begin a private voice call. Past session context is ready.'
                     : 'Tap below to start a live voice call. Log in to view chats, user profile data, and saved reflections.'}
               </p>
+
+              {activeCarePlans.length > 0 && (() => {
+                const plan = activeCarePlans[0];
+                const tone = COMMUNICATION_TONE_OPTIONS.find(
+                  (t) => t.id === plan.communicationTone
+                );
+                return (
+                  <p className="text-xs text-teal-700 dark:text-[#5EEAD4] font-medium">
+                    Care guidance active from {plan.therapistName}
+                    {tone ? ` · ${tone.label}` : ''}
+                  </p>
+                );
+              })()}
 
               {/* Quick Voice Choice & Check-In Trigger */}
               <div className="flex flex-wrap items-center justify-center gap-3">

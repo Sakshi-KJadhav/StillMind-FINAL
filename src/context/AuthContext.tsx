@@ -21,6 +21,7 @@ export interface AppAuthUser {
   provider: 'google' | 'password';
   emailVerified: boolean;
   hasPassword: boolean;
+  isPlatformAdmin?: boolean;
 }
 
 export interface OtpRequestResult {
@@ -169,6 +170,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [accountMeta, setAccountMeta] = useState<{
     emailVerified: boolean;
     hasPassword: boolean;
+    isPlatformAdmin: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -197,12 +199,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
         const data = (await res.json()) as {
-          user?: { emailVerified?: boolean; hasPassword?: boolean };
+          user?: {
+            emailVerified?: boolean;
+            hasPassword?: boolean;
+            isPlatformAdmin?: boolean;
+          };
         };
         if (data.user) {
           const meta = {
             emailVerified: Boolean(data.user.emailVerified),
             hasPassword: Boolean(data.user.hasPassword),
+            isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
           };
           setAccountMeta(meta);
           return meta;
@@ -259,6 +266,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               displayName: string | null;
               emailVerified: boolean;
               hasPassword: boolean;
+              isPlatformAdmin?: boolean;
             } | null;
           };
           if (data.authenticated && data.user) {
@@ -272,10 +280,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               provider: 'password',
               emailVerified: Boolean(data.user.emailVerified),
               hasPassword: Boolean(data.user.hasPassword),
+              isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
             });
             setAccountMeta({
               emailVerified: Boolean(data.user.emailVerified),
               hasPassword: Boolean(data.user.hasPassword),
+              isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
             });
           }
         }
@@ -323,6 +333,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         provider: 'google',
         emailVerified: accountMeta?.emailVerified ?? firebaseUser.emailVerified,
         hasPassword: accountMeta?.hasPassword ?? false,
+        isPlatformAdmin: accountMeta?.isPlatformAdmin ?? false,
       }
     : passwordUser;
 
@@ -362,6 +373,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           provider: 'google' as const,
           emailVerified: meta?.emailVerified ?? cred.user.emailVerified,
           hasPassword: meta?.hasPassword ?? false,
+          isPlatformAdmin: meta?.isPlatformAdmin ?? false,
         };
       } catch (err: unknown) {
         setAuthError(formatFirebaseAuthError(err));
@@ -396,6 +408,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         displayName: string | null;
         emailVerified: boolean;
         hasPassword: boolean;
+        isPlatformAdmin?: boolean;
       };
     }>(res);
 
@@ -411,11 +424,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       provider: 'password',
       emailVerified: data.user.emailVerified,
       hasPassword: data.user.hasPassword,
+      isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
     };
     setPasswordUser(nextUser);
     setAccountMeta({
       emailVerified: data.user.emailVerified,
       hasPassword: data.user.hasPassword,
+      isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
     });
     return nextUser;
   };
@@ -461,6 +476,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         displayName: string | null;
         emailVerified: boolean;
         hasPassword: boolean;
+        isPlatformAdmin?: boolean;
       };
     }>(res);
 
@@ -476,11 +492,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       provider: 'password',
       emailVerified: data.user.emailVerified,
       hasPassword: data.user.hasPassword,
+      isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
     };
     setPasswordUser(nextUser);
     setAccountMeta({
       emailVerified: data.user.emailVerified,
       hasPassword: data.user.hasPassword,
+      isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
     });
     return nextUser;
   };
@@ -522,6 +540,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         displayName: string | null;
         emailVerified: boolean;
         hasPassword: boolean;
+        isPlatformAdmin?: boolean;
       };
     }>(res);
 
@@ -537,11 +556,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       provider: 'password',
       emailVerified: data.user.emailVerified,
       hasPassword: data.user.hasPassword,
+      isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
     };
     setPasswordUser(nextUser);
     setAccountMeta({
       emailVerified: data.user.emailVerified,
       hasPassword: data.user.hasPassword,
+      isPlatformAdmin: Boolean(data.user.isPlatformAdmin),
     });
     return nextUser;
   };
@@ -576,7 +597,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       body: JSON.stringify(params),
     });
     await parseJsonResponse<{ updated: boolean }>(res);
-    setAccountMeta({ emailVerified: true, hasPassword: true });
+    setAccountMeta((prev) => ({
+      emailVerified: true,
+      hasPassword: true,
+      isPlatformAdmin: prev?.isPlatformAdmin ?? false,
+    }));
     setPasswordUser((prev) =>
       prev ? { ...prev, emailVerified: true, hasPassword: true } : prev
     );

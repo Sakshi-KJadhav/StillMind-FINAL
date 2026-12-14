@@ -2,18 +2,24 @@ import { useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
+  QrCode,
   ShieldAlert,
   ShieldCheck,
   Stethoscope,
 } from 'lucide-react';
 import {
+  isValidUpiId,
   LICENSE_BODY_OPTIONS,
+  normalizeUpiId,
   PRACTICE_TYPE_OPTIONS,
+  STILLMIND_PLATFORM_FEE_PERCENT,
   THERAPIST_LANGUAGE_OPTIONS,
   THERAPIST_SPECIALIZATIONS,
+  THERAPY_APPROACH_OPTIONS,
   type PracticeType,
   type TherapistSelfProfile,
 } from '../shared/therapists';
+import { UpiQrCard } from './UpiQrCard';
 
 interface ApplicationResult {
   therapist: TherapistSelfProfile;
@@ -50,6 +56,7 @@ export function TherapistApplyForm({
   const [supervisedHours, setSupervisedHours] = useState(500);
   const [region, setRegion] = useState('');
   const [bio, setBio] = useState('');
+  const [upiId, setUpiId] = useState('');
   const [sessionFeeInr, setSessionFeeInr] = useState(0);
   const [offersDiscoveryCall, setOffersDiscoveryCall] = useState(true);
   const [isAvailableNow, setIsAvailableNow] = useState(true);
@@ -58,6 +65,10 @@ export function TherapistApplyForm({
   const [specializations, setSpecializations] = useState<string[]>([
     THERAPIST_SPECIALIZATIONS[0],
     THERAPIST_SPECIALIZATIONS[1],
+  ]);
+  const [therapyApproaches, setTherapyApproaches] = useState<string[]>([
+    'practical_cbt',
+    'empathetic_listening',
   ]);
   const [languages, setLanguages] = useState<string[]>(['English', 'Hindi']);
   const [termsAccepted, setTermsAccepted] = useState(false);
@@ -82,6 +93,13 @@ export function TherapistApplyForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!isValidUpiId(upiId)) {
+      setError(
+        'Please enter a valid UPI ID (e.g., ananya@okaxis or name@upi) to receive client payments.'
+      );
+      return;
+    }
 
     if (!termsAccepted) {
       setError(
@@ -115,9 +133,11 @@ export function TherapistApplyForm({
           yearsExperience,
           supervisedHours,
           specializations,
+          therapyApproaches,
           languages,
           region,
           bio,
+          upiId: normalizeUpiId(upiId),
           sessionFeeInr,
           offersDiscoveryCall,
           isAvailableNow,
@@ -214,6 +234,18 @@ export function TherapistApplyForm({
             ))}
           </div>
         </div>
+
+        {result.therapist.upiId && (
+          <UpiQrCard
+            upiId={result.therapist.upiId}
+            payeeName={result.therapist.fullName}
+            amountInr={result.therapist.sessionFeeInr}
+            transactionNote="StillMind Session Payment"
+            title="Your Saved Payment UPI QR"
+            subtitle="Clients scan this QR before paid calls. StillMind tracks a 15% platform share and 85% practitioner payout."
+            compact
+          />
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <button
@@ -450,6 +482,41 @@ export function TherapistApplyForm({
         </div>
       </div>
 
+      {/* Therapeutic Approaches / Style */}
+      <div>
+        <span className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
+          Therapeutic Approach &amp; Session Style
+        </span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {THERAPY_APPROACH_OPTIONS.map((approach) => {
+            const active = therapyApproaches.includes(approach.id);
+            return (
+              <button
+                key={approach.id}
+                type="button"
+                onClick={() =>
+                  toggleItem(
+                    approach.id,
+                    therapyApproaches,
+                    setTherapyApproaches
+                  )
+                }
+                className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-violet-50 border-violet-500 text-slate-900 dark:bg-[#A78BFA]/15 dark:border-[#A78BFA]/70 dark:text-slate-100'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300 dark:bg-[#0B0F19] dark:border-slate-800 dark:text-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-semibold">{approach.label}</div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-snug">
+                  {approach.description}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Languages */}
       <div>
         <span className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
@@ -476,7 +543,7 @@ export function TherapistApplyForm({
         </div>
       </div>
 
-      {/* Region, Rate & Bio */}
+      {/* Region, Rate, UPI ID & Live QR Preview */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label
@@ -512,7 +579,51 @@ export function TherapistApplyForm({
             onChange={(e) => setSessionFeeInr(Number(e.target.value))}
             className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 font-mono tabular-nums text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
           />
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 font-mono tabular-nums">
+            {sessionFeeInr > 0
+              ? `You keep ₹${sessionFeeInr - Math.round((sessionFeeInr * STILLMIND_PLATFORM_FEE_PERCENT) / 100)} (85%) · StillMind fee ₹${Math.round((sessionFeeInr * STILLMIND_PLATFORM_FEE_PERCENT) / 100)} (${STILLMIND_PLATFORM_FEE_PERCENT}%)`
+              : 'You set your own rate anytime later in Therapist Desk (0 = free/sliding).'}
+          </p>
         </div>
+      </div>
+
+      {/* Required UPI ID & Live Payment QR Preview */}
+      <div className="space-y-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0C111E] p-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <label
+              htmlFor="therapist-upi-id"
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100"
+            >
+              <QrCode className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+              <span>Your UPI ID for Session Payments (Required)</span>
+            </label>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+              Clients scan your live UPI QR code before paid video or voice sessions start. You can update this anytime in Therapist Desk.
+            </p>
+          </div>
+        </div>
+
+        <input
+          id="therapist-upi-id"
+          type="text"
+          required
+          maxLength={100}
+          value={upiId}
+          onChange={(e) => setUpiId(e.target.value)}
+          placeholder="e.g., ananya@okaxis or name@upi"
+          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 font-mono text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-teal-600 dark:focus:border-[#5EEAD4]"
+        />
+
+        <UpiQrCard
+          upiId={upiId}
+          payeeName={fullName || 'StillMind Practitioner'}
+          amountInr={sessionFeeInr}
+          transactionNote="StillMind Therapy Session"
+          title="Live UPI QR Code Preview"
+          subtitle="Updates automatically from your UPI ID and session fee above."
+          compact
+        />
       </div>
 
       <div>

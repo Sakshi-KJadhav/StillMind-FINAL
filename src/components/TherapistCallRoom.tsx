@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
+  FileText,
   Lock,
   Maximize2,
   MessageSquare,
@@ -13,18 +14,22 @@ import {
   Plus,
   RotateCcw,
   Send,
+  ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Video,
   VideoOff,
   Volume2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type {
-  SharedReflectionSnapshot,
-  TherapistCallMode,
-  TherapistConnectionInfo,
-  TherapistRoomMessage,
+import {
+  COMMUNICATION_TONE_OPTIONS,
+  type CommunicationToneOption,
+  type SharedReflectionSnapshot,
+  type TherapistCallMode,
+  type TherapistConnectionInfo,
+  type TherapistRoomMessage,
 } from '../shared/therapists';
 
 interface TherapistCallRoomProps {
@@ -34,7 +39,7 @@ interface TherapistCallRoomProps {
   therapistToken?: string | null;
   clientRoomToken?: string | null;
   demoMode?: boolean;
-  onCallEnded: () => void;
+  onCallEnded: (reason?: 'ended' | 'expired') => void;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -100,6 +105,9 @@ export function TherapistCallRoom({
 
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(effectiveCallMode === 'voice');
+  const [startingCamera, setStartingCamera] = useState(
+    effectiveCallMode === 'video'
+  );
   const [hasLocalAudio, setHasLocalAudio] = useState(false);
   const [hasLocalVideo, setHasLocalVideo] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
@@ -107,7 +115,43 @@ export function TherapistCallRoom({
   const [peerCameraOn, setPeerCameraOn] = useState<boolean | null>(null);
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  const callStartStorageKey = `stillmind_call_started_${connection.roomCode}`;
+  const initialSavedStartMs = (() => {
+    if (demoMode) return null;
+    try {
+      const raw = window.sessionStorage.getItem(callStartStorageKey);
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= Date.now()) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore storage restriction
+    }
+    if (connection.status === 'active') {
+      const dbMs = Date.parse(connection.startedAt);
+      if (Number.isFinite(dbMs) && dbMs > 0 && dbMs <= Date.now()) {
+        return dbMs;
+      }
+    }
+    return null;
+  })();
+
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    initialSavedStartMs
+      ? Math.max(0, Math.floor((Date.now() - initialSavedStartMs) / 1000))
+      : 0
+  );
+  const [expiresAtIso, setExpiresAtIso] = useState<string | null>(
+    connection.expiresAt ?? null
+  );
+  const [answerSecondsLeft, setAnswerSecondsLeft] = useState<number | null>(() => {
+    if (!connection.expiresAt) return null;
+    const ms = Date.parse(connection.expiresAt) - Date.now();
+    return Number.isFinite(ms) ? Math.max(0, Math.ceil(ms / 1000)) : null;
+  });
 
   const [videoZoom, setVideoZoom] = useState(1);
   const [videoPan, setVideoPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -137,6 +181,28 @@ export function TherapistCallRoom({
       : []
   );
   const [draftMessage, setDraftMessage] = useState('');
+  const [asideTab, setAsideTab] = useState<'reflections' | 'guidance' | 'clinical_notes'>(
+    'reflections'
+  );
+  const [planTone, setPlanTone] = useState<CommunicationToneOption>('warm_validating');
+  const [planGuidance, setPlanGuidance] = useState('');
+  const [planSolutions, setPlanSolutions] = useState('');
+  const [planCoping, setPlanCoping] = useState('');
+  const [planAvoid, setPlanAvoid] = useState('');
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [planNotice, setPlanNotice] = useState<string | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+
+  const [matchedClientUserId, setMatchedClientUserId] = useState<number | null>(null);
+  const [noteHistory, setNoteHistory] = useState('');
+  const [noteTriggers, setNoteTriggers] = useState('');
+  const [noteProgress, setNoteProgress] = useState('');
+  const [noteNextFocus, setNoteNextFocus] = useState('');
+  const [noteSafetyFlag, setNoteSafetyFlag] = useState(false);
+  const [noteSafetyNote, setNoteSafetyNote] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteNotice, setNoteNotice] = useState<string | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -157,6 +223,7 @@ export function TherapistCallRoom({
   const remoteStreamRef = useRef<MediaStream>(new MediaStream());
   const audioSenderRef = useRef<RTCRtpSender | null>(null);
   const videoSenderRef = useRef<RTCRtpSender | null>(null);
+  const mediaAcquirePromiseRef = useRef<Promise<void> | null>(null);
 
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const makingOfferRef = useRef(false);
@@ -165,7 +232,7 @@ export function TherapistCallRoom({
   const peerPresentRef = useRef(false);
 
   const timerRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number>(Date.now());
+  const startTimeRef = useRef<number>(initialSavedStartMs ?? Date.now());
   const cleanedUpRef = useRef(false);
   const micMeterCtxRef = useRef<AudioContext | null>(null);
   const micMeterRafRef = useRef<number | null>(null);
@@ -188,6 +255,162 @@ export function TherapistCallRoom({
   useEffect(() => {
     setLiveSnapshot(connection.sharedMemorySnapshot);
   }, [connection.sharedMemorySnapshot]);
+
+  useEffect(() => {
+    if (effectiveRole !== 'therapist' || demoMode || !therapistToken) return;
+    let active = true;
+    fetch('/api/therapists/me/care-plans', {
+      credentials: 'include',
+      headers: {
+        'X-Therapist-Token': therapistToken,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !Array.isArray(d?.clients)) return;
+        const match = d.clients.find(
+          (c: { lastRoomCode?: string }) => c.lastRoomCode === connection.roomCode
+        );
+        if (match?.clientUserId) {
+          setMatchedClientUserId(match.clientUserId);
+        }
+        const plan = match?.carePlan;
+        if (plan) {
+          setPlanTone(plan.communicationTone ?? 'warm_validating');
+          setPlanGuidance(plan.sessionGuidanceSummary ?? '');
+          setPlanSolutions(plan.keyThemesAndSolutions ?? '');
+          setPlanCoping(
+            Array.isArray(plan.copingExercises) ? plan.copingExercises.join('\n') : ''
+          );
+          setPlanAvoid(plan.topicsToAvoid ?? '');
+        }
+        const note = match?.clinicalNote;
+        if (note) {
+          setNoteHistory(note.presentingHistory ?? '');
+          setNoteTriggers(note.triggersAndPatterns ?? '');
+          setNoteProgress(note.progressNotes ?? '');
+          setNoteNextFocus(note.nextSessionFocus ?? '');
+          setNoteSafetyFlag(Boolean(note.safetyFlag));
+          setNoteSafetyNote(note.safetyFlagNote ?? '');
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [effectiveRole, demoMode, therapistToken, connection.roomCode]);
+
+  const handleSaveSessionClinicalNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNoteNotice(null);
+    setNoteError(null);
+    if (demoMode) {
+      setNoteNotice(
+        'Preview saved! In live sessions, confidential case notes stay strictly therapist-only.'
+      );
+      return;
+    }
+    if (!therapistToken) {
+      setNoteError('Therapist Desk session token missing.');
+      return;
+    }
+    setSavingNote(true);
+    try {
+      const res = await fetch('/api/therapists/me/clinical-notes', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Therapist-Token': therapistToken,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          clientUserId: matchedClientUserId,
+          roomCode: connection.roomCode,
+          clientAlias: connection.clientAlias,
+          presentingHistory: noteHistory.trim(),
+          triggersAndPatterns: noteTriggers.trim(),
+          progressNotes: noteProgress.trim(),
+          nextSessionFocus: noteNextFocus.trim(),
+          safetyFlag: noteSafetyFlag,
+          safetyFlagNote: noteSafetyFlag ? noteSafetyNote.trim() : '',
+          confidentialityAttested: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save confidential clinical notes.');
+      }
+      setNoteNotice(
+        'Saved strictly confidential case notes. Only you can view or update these notes.'
+      );
+    } catch (err: unknown) {
+      setNoteError(
+        err instanceof Error ? err.message : 'Unable to save confidential clinical notes.'
+      );
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleSaveSessionCarePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPlanNotice(null);
+    setPlanError(null);
+    if (demoMode) {
+      setPlanNotice(
+        'Preview saved! In live sessions, this updates the client’s between-session StillMind AI companion immediately.'
+      );
+      return;
+    }
+    if (!therapistToken) {
+      setPlanError('Therapist Desk session token missing.');
+      return;
+    }
+    setSavingPlan(true);
+    try {
+      const copingExercises = planCoping
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 8);
+      const res = await fetch('/api/therapists/me/care-plans', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Therapist-Token': therapistToken,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          roomCode: connection.roomCode,
+          clientAlias: connection.clientAlias,
+          communicationTone: planTone,
+          sessionGuidanceSummary: planGuidance.trim(),
+          keyThemesAndSolutions: planSolutions.trim(),
+          copingExercises,
+          topicsToAvoid: planAvoid.trim(),
+          isActive: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save session AI care plan.');
+      }
+      setPlanNotice(
+        connection.hasSignedInClient
+          ? 'Saved! Client’s AI companion now aligns with this guidance between sessions.'
+          : 'Saved to client record (AI companion sync activates once the client signs in).'
+      );
+    } catch (err: unknown) {
+      setPlanError(
+        err instanceof Error ? err.message : 'Unable to save session AI care plan.'
+      );
+    } finally {
+      setSavingPlan(false);
+    }
+  };
 
   // Keep local <video> element srcObject bound cleanly with a live video-only MediaStream
   const syncLocalVideoElement = useCallback((forceRebind = false) => {
@@ -338,24 +561,194 @@ export function TherapistCallRoom({
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Camera access is not supported in this browser.');
     }
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-      });
-    } catch (err) {
-      const errName =
-        typeof err === 'object' &&
-        err !== null &&
-        'name' in err &&
-        typeof (err as { name?: unknown }).name === 'string'
-          ? (err as { name: string }).name
-          : '';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        throw err;
+
+    const getErrName = (err: unknown): string =>
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      typeof (err as { name?: unknown }).name === 'string'
+        ? (err as { name: string }).name
+        : '';
+
+    const constraintsToTry: MediaStreamConstraints[] = [
+      { video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' } },
+      { video: { width: { ideal: 640 }, height: { ideal: 480 } } },
+      { video: true },
+    ];
+
+    let lastErr: unknown = null;
+    for (const constraints of constraintsToTry) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        lastErr = err;
+        const errName = getErrName(err);
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          throw err;
+        }
       }
-      return await navigator.mediaDevices.getUserMedia({ video: true });
     }
+
+    // Brief retry delays let the browser finish releasing the camera handle after a page refresh
+    const lastErrName = getErrName(lastErr);
+    if (
+      lastErrName === 'NotReadableError' ||
+      lastErrName === 'TrackStartError' ||
+      lastErrName === 'AbortError'
+    ) {
+      for (const delayMs of [450, 850]) {
+        await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+        try {
+          return await navigator.mediaDevices.getUserMedia({ video: true });
+        } catch (retryErr) {
+          lastErr = retryErr;
+        }
+      }
+
+      // If default camera is occupied/virtual, try each enumerated video input device explicitly
+      if (navigator.mediaDevices.enumerateDevices) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices.filter(
+            (d) => d.kind === 'videoinput' && Boolean(d.deviceId)
+          );
+          for (const dev of videoInputs) {
+            try {
+              return await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: dev.deviceId } },
+              });
+            } catch (devErr) {
+              lastErr = devErr;
+            }
+          }
+        } catch {
+          // Ignore device enumeration errors
+        }
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error('Unable to start camera.');
   }, []);
+
+  const syncCallTimer = useCallback(
+    (authoritativeStartMs?: number | null) => {
+      if (
+        typeof authoritativeStartMs === 'number' &&
+        Number.isFinite(authoritativeStartMs) &&
+        authoritativeStartMs > 0 &&
+        authoritativeStartMs <= Date.now() + 5000
+      ) {
+        startTimeRef.current = authoritativeStartMs;
+        if (!demoMode) {
+          try {
+            window.sessionStorage.setItem(
+              callStartStorageKey,
+              String(authoritativeStartMs)
+            );
+          } catch {
+            // Ignore storage restriction
+          }
+        }
+      } else if (!demoMode) {
+        try {
+          window.sessionStorage.setItem(
+            callStartStorageKey,
+            String(startTimeRef.current)
+          );
+        } catch {
+          // Ignore storage restriction
+        }
+      }
+
+      setElapsedSeconds(
+        Math.max(0, Math.floor((Date.now() - startTimeRef.current) / 1000))
+      );
+
+      if (timerRef.current === null) {
+        timerRef.current = window.setInterval(() => {
+          setElapsedSeconds(
+            Math.max(0, Math.floor((Date.now() - startTimeRef.current) / 1000))
+          );
+        }, 1000);
+      }
+    },
+    [callStartStorageKey, demoMode]
+  );
+
+  const clearSavedCallTimer = useCallback(() => {
+    if (demoMode) return;
+    try {
+      window.sessionStorage.removeItem(callStartStorageKey);
+    } catch {
+      // Ignore
+    }
+  }, [callStartStorageKey, demoMode]);
+
+  useEffect(() => {
+    const releaseMediaOnPageExit = () => {
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (!demoMode && role === 'therapist' && therapistToken && navigator.sendBeacon) {
+        try {
+          navigator.sendBeacon(
+            '/api/therapists/me/offline',
+            new Blob([JSON.stringify({ therapistToken })], { type: 'application/json' })
+          );
+        } catch {
+          // Ignore beacon errors
+        }
+      }
+    };
+    window.addEventListener('pagehide', releaseMediaOnPageExit);
+    window.addEventListener('beforeunload', releaseMediaOnPageExit);
+    return () => {
+      window.removeEventListener('pagehide', releaseMediaOnPageExit);
+      window.removeEventListener('beforeunload', releaseMediaOnPageExit);
+    };
+  }, [demoMode, role, therapistToken]);
+
+  useEffect(() => {
+    if (demoMode || role !== 'therapist' || !therapistToken) return;
+    const pingHeartbeat = () => {
+      fetch('/api/therapists/me/heartbeat', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Therapist-Token': therapistToken,
+        },
+        body: JSON.stringify({ therapistToken }),
+      }).catch(() => undefined);
+    };
+    pingHeartbeat();
+    const id = window.setInterval(pingHeartbeat, 15000);
+    return () => window.clearInterval(id);
+  }, [demoMode, role, therapistToken]);
+
+  useEffect(() => {
+    if (
+      demoMode ||
+      role !== 'client' ||
+      !expiresAtIso ||
+      peerState === 'connected' ||
+      peerState === 'ended'
+    ) {
+      setAnswerSecondsLeft(null);
+      return;
+    }
+    const updateRemaining = () => {
+      const ms = Date.parse(expiresAtIso) - Date.now();
+      if (!Number.isFinite(ms)) {
+        setAnswerSecondsLeft(null);
+        return;
+      }
+      setAnswerSecondsLeft(Math.max(0, Math.ceil(ms / 1000)));
+    };
+    updateRemaining();
+    const id = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(id);
+  }, [demoMode, role, expiresAtIso, peerState]);
 
   const cleanup = useCallback(() => {
     if (cleanedUpRef.current) return;
@@ -409,6 +802,7 @@ export function TherapistCallRoom({
 
     const shouldHaveCam = effectiveCallMode === 'video';
     setCameraOff(!shouldHaveCam);
+    setStartingCamera(shouldHaveCam);
     setError(null);
     setCameraError(null);
     setHasRemoteVideo(false);
@@ -425,86 +819,64 @@ export function TherapistCallRoom({
         localStreamRef.current = null;
       }
 
-      if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) return;
+        let audioStream: MediaStream | null = null;
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({
+          audioStream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
             },
-            video: shouldHaveCam
-              ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
-              : false,
           });
-          if (!active) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          localStreamRef.current = stream;
-          const hasVid = stream.getVideoTracks().length > 0;
-          const hasAud = stream.getAudioTracks().length > 0;
-          setHasLocalVideo(hasVid);
-          setHasLocalAudio(hasAud);
-          if (hasAud) startMicMeter(stream);
-          syncLocalVideoElement(true);
-        } catch (err) {
-          if (!active) return;
-          if (shouldHaveCam) {
-            let audioStream: MediaStream | null = null;
-            try {
-              audioStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                  echoCancellation: true,
-                  noiseSuppression: true,
-                  autoGainControl: true,
-                },
-              });
-            } catch {
-              audioStream = null;
-            }
-            let fallbackVideoStream: MediaStream | null = null;
-            try {
-              fallbackVideoStream = await navigator.mediaDevices.getUserMedia({
-                video: true,
-              });
-            } catch (vidErr) {
-              if (active) {
-                setCameraError(describeMediaError(vidErr ?? err));
-              }
-            }
-            if (!active) {
-              audioStream?.getTracks().forEach((t) => t.stop());
-              fallbackVideoStream?.getTracks().forEach((t) => t.stop());
-              return;
-            }
-            if (audioStream || fallbackVideoStream) {
-              const combined = new MediaStream([
-                ...(audioStream?.getAudioTracks() ?? []),
-                ...(fallbackVideoStream?.getVideoTracks() ?? []),
-              ]);
-              localStreamRef.current = combined;
-              const hasVid = combined.getVideoTracks().length > 0;
-              const hasAud = combined.getAudioTracks().length > 0;
-              setHasLocalVideo(hasVid);
-              setHasLocalAudio(hasAud);
-              setCameraOff(!hasVid);
-              if (hasAud) startMicMeter(combined);
-              if (hasVid) syncLocalVideoElement(true);
-              return;
+        } catch {
+          audioStream = null;
+        }
+
+        let videoStream: MediaStream | null = null;
+        if (shouldHaveCam) {
+          try {
+            videoStream = await requestVideoStream();
+          } catch (vidErr) {
+            if (active) {
+              setCameraError(describeMediaError(vidErr));
             }
           }
-          setHasLocalVideo(false);
-          setHasLocalAudio(false);
-          if (shouldHaveCam) {
-            setCameraError(describeMediaError(err));
-            setCameraOff(true);
-          }
+        }
+
+        if (!active) {
+          audioStream?.getTracks().forEach((t) => t.stop());
+          videoStream?.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        const combined = new MediaStream([
+          ...(audioStream?.getAudioTracks() ?? []),
+          ...(videoStream?.getVideoTracks() ?? []),
+        ]);
+        localStreamRef.current = combined;
+        const hasVid = combined.getVideoTracks().length > 0;
+        const hasAud = combined.getAudioTracks().length > 0;
+        setHasLocalVideo(hasVid);
+        setHasLocalAudio(hasAud);
+        setCameraOff(!shouldHaveCam || !hasVid);
+        if (hasAud) startMicMeter(combined);
+        if (hasVid) syncLocalVideoElement(true);
+      } finally {
+        if (active) {
+          setStartingCamera(false);
         }
       }
     };
 
-    void setupDemoMedia();
+    const p = setupDemoMedia();
+    mediaAcquirePromiseRef.current = p;
+    void p.finally(() => {
+      if (mediaAcquirePromiseRef.current === p) {
+        mediaAcquirePromiseRef.current = null;
+      }
+    });
 
     const connectTimer = window.setTimeout(() => {
       if (!active) return;
@@ -737,24 +1109,32 @@ export function TherapistCallRoom({
     buildPeerConnection();
 
     const acquireLocalMedia = async () => {
+      const wantsVideo = connection.callMode === 'video';
+      if (active) {
+        setStartingCamera(wantsVideo);
+      }
       try {
         let stream: MediaStream | null = null;
         if (navigator.mediaDevices?.getUserMedia) {
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-              video:
-                connection.callMode === 'video'
-                  ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
-                  : false,
-            });
-          } catch (firstErr) {
-            if (connection.callMode === 'video') {
-              let audioStream: MediaStream | null = null;
+          let audioStream: MediaStream | null = null;
+          let videoStream: MediaStream | null = null;
+
+          // Acquire audio and video safely (using full fallback + refresh-retry for camera)
+          if (wantsVideo) {
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                },
+                video: {
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                  facingMode: 'user',
+                },
+              });
+            } catch {
               try {
                 audioStream = await navigator.mediaDevices.getUserMedia({
                   audio: {
@@ -767,35 +1147,44 @@ export function TherapistCallRoom({
                 audioStream = null;
               }
 
-              let fallbackVideoStream: MediaStream | null = null;
               try {
-                fallbackVideoStream = await navigator.mediaDevices.getUserMedia({
-                  video: true,
-                });
+                videoStream = await requestVideoStream();
               } catch (vidErr) {
                 if (active) {
-                  setCameraError(describeMediaError(vidErr ?? firstErr));
+                  setCameraError(describeMediaError(vidErr));
                 }
               }
 
-              if (audioStream || fallbackVideoStream) {
-                const combined = new MediaStream([
+              if (audioStream || videoStream) {
+                stream = new MediaStream([
                   ...(audioStream?.getAudioTracks() ?? []),
-                  ...(fallbackVideoStream?.getVideoTracks() ?? []),
+                  ...(videoStream?.getVideoTracks() ?? []),
                 ]);
-                stream = combined;
-                if (active && !fallbackVideoStream) {
+                if (active && !videoStream) {
                   setCameraOff(true);
-                  setStatusNote(
-                    role === 'therapist'
-                      ? 'Camera is required for therapist video sessions — click Turn On Camera.'
-                      : 'Camera unavailable — continuing with voice & messaging.'
+                  setStatusNote((prev) =>
+                    prev === 'Connected live'
+                      ? prev
+                      : role === 'therapist'
+                        ? 'Camera is required for therapist video sessions — click Turn On Camera.'
+                        : 'Camera unavailable — continuing with voice & messaging.'
                   );
                 }
               } else {
                 stream = null;
               }
-            } else {
+            }
+          } else {
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                },
+                video: false,
+              });
+            } catch {
               stream = null;
             }
           }
@@ -815,6 +1204,9 @@ export function TherapistCallRoom({
           setHasLocalVideo(videoTracks.length > 0);
           setMicMuted(audioTracks.length === 0);
           setCameraOff(connection.callMode === 'voice' || videoTracks.length === 0);
+          if (videoTracks.length > 0) {
+            setCameraError(null);
+          }
           if (audioTracks.length > 0) {
             startMicMeter(stream);
           }
@@ -854,6 +1246,10 @@ export function TherapistCallRoom({
       } catch (err: unknown) {
         if (!active) return;
         setError(describeMediaError(err));
+      } finally {
+        if (active) {
+          setStartingCamera(false);
+        }
       }
     };
 
@@ -924,6 +1320,9 @@ export function TherapistCallRoom({
           type?: string;
           peerPresent?: boolean;
           peerRestarted?: boolean;
+          callStartedAt?: number | null;
+          expiresAt?: string | null;
+          reason?: string;
           message?: string | TherapistRoomMessage;
           messages?: TherapistRoomMessage[];
           sharedMemorySnapshot?: SharedReflectionSnapshot | null;
@@ -945,15 +1344,24 @@ export function TherapistCallRoom({
           return;
         }
 
+        if (msg.type === 'call_expired') {
+          clearSavedCallTimer();
+          setPeerState('ended');
+          cleanup();
+          onCallEndedRef.current('expired');
+          return;
+        }
+
         if (msg.type === 'error') {
           const errText =
             typeof msg.message === 'string'
               ? msg.message
               : 'Could not join therapist call.';
           if (errText === 'This call session has ended.') {
+            clearSavedCallTimer();
             setPeerState('ended');
             cleanup();
-            onCallEndedRef.current();
+            onCallEndedRef.current('ended');
             return;
           }
           setError(errText);
@@ -981,11 +1389,9 @@ export function TherapistCallRoom({
         }
 
         if (msg.type === 'joined') {
-          if (timerRef.current === null) {
-            startTimeRef.current = Date.now();
-            timerRef.current = window.setInterval(() => {
-              setElapsedSeconds(Math.floor((Date.now() - startTimeRef.current) / 1000));
-            }, 1000);
+          syncCallTimer(msg.callStartedAt);
+          if (typeof msg.expiresAt === 'string') {
+            setExpiresAtIso(msg.expiresAt);
           }
 
           if (msg.sharedMemorySnapshot) {
@@ -1050,6 +1456,9 @@ export function TherapistCallRoom({
 
         if (msg.type === 'peer_joined') {
           peerPresentRef.current = true;
+          if (typeof msg.callStartedAt === 'number') {
+            syncCallTimer(msg.callStartedAt);
+          }
           const currentPc = msg.peerRestarted
             ? resetPeerForRestart()
             : pcRef.current;
@@ -1165,15 +1574,22 @@ export function TherapistCallRoom({
         }
 
         if (msg.type === 'call_ended') {
+          clearSavedCallTimer();
           setPeerState('ended');
           cleanup();
-          onCallEndedRef.current();
+          onCallEndedRef.current('ended');
         }
       };
     };
 
     connectSignaling();
-    void acquireLocalMedia();
+    const mediaPromise = acquireLocalMedia();
+    mediaAcquirePromiseRef.current = mediaPromise;
+    void mediaPromise.finally(() => {
+      if (mediaAcquirePromiseRef.current === mediaPromise) {
+        mediaAcquirePromiseRef.current = null;
+      }
+    });
 
     return () => {
       active = false;
@@ -1189,9 +1605,12 @@ export function TherapistCallRoom({
     therapistToken,
     clientRoomToken,
     cleanup,
+    clearSavedCallTimer,
+    requestVideoStream,
     sendMediaState,
     sendOfferNow,
     startMicMeter,
+    syncCallTimer,
     syncLocalVideoElement,
     syncRemoteMediaElements,
   ]);
@@ -1246,6 +1665,11 @@ export function TherapistCallRoom({
   };
 
   const ensureCameraEnabled = async () => {
+    if (startingCamera) return;
+    if (mediaAcquirePromiseRef.current) {
+      await mediaAcquirePromiseRef.current;
+    }
+
     setCameraError(null);
     setError(null);
 
@@ -1282,6 +1706,7 @@ export function TherapistCallRoom({
       return;
     }
 
+    setStartingCamera(true);
     try {
       const vidStream = await requestVideoStream();
       const newTrack = vidStream.getVideoTracks()[0];
@@ -1292,6 +1717,7 @@ export function TherapistCallRoom({
       setCameraOff(false);
       syncLocalVideoElement(true);
 
+      let needsRenegotiation = false;
       if (pcRef.current) {
         const videoTransceiver = pcRef.current
           .getTransceivers()
@@ -1302,6 +1728,7 @@ export function TherapistCallRoom({
             videoTransceiver.direction === 'inactive'
           ) {
             videoTransceiver.direction = 'sendrecv';
+            needsRenegotiation = true;
           }
           videoSenderRef.current = videoTransceiver.sender;
         }
@@ -1312,9 +1739,10 @@ export function TherapistCallRoom({
         videoSenderRef.current.setStreams?.(stream);
       } else if (pcRef.current) {
         videoSenderRef.current = pcRef.current.addTrack(newTrack, stream);
+        needsRenegotiation = true;
       }
 
-      if (peerPresentRef.current) {
+      if (needsRenegotiation && peerPresentRef.current) {
         await sendOfferNow();
       }
       setStatusNote(peerPresentRef.current ? 'Connected live' : statusNote);
@@ -1323,6 +1751,8 @@ export function TherapistCallRoom({
       setCameraError(describeMediaError(err));
       setHasLocalVideo(false);
       setCameraOff(true);
+    } finally {
+      setStartingCamera(false);
     }
   };
 
@@ -1337,6 +1767,7 @@ export function TherapistCallRoom({
   };
 
   const handleEndCall = async () => {
+    clearSavedCallTimer();
     if (demoMode) {
       cleanup();
       onCallEnded();
@@ -1734,6 +2165,22 @@ export function TherapistCallRoom({
                   <span className="text-teal-700 dark:text-[#5EEAD4] font-medium truncate">
                     {statusNote}
                   </span>
+                  {connection.paymentSummary && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        title={`Receipt ${connection.paymentSummary.receiptCode}`}
+                        className="inline-flex items-center gap-1 font-mono text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-[#5EEAD4]/10 border border-teal-300/60 dark:border-[#5EEAD4]/30 text-teal-800 dark:text-[#5EEAD4]"
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>
+                          {connection.paymentSummary.grossAmountInr > 0
+                            ? `Escrow ₹${connection.paymentSummary.grossAmountInr}`
+                            : '15-Min Chemistry Call ₹0'}
+                        </span>
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1880,6 +2327,17 @@ export function TherapistCallRoom({
                             : 'Connected — remote camera is off.'
                         : statusNote}
                   </p>
+                  {!demoMode &&
+                    effectiveRole === 'client' &&
+                    peerState !== 'connected' &&
+                    peerState !== 'ended' &&
+                    answerSecondsLeft !== null && (
+                      <div className="relative z-10 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#141B2D] border border-amber-400/40 text-[11px] font-mono text-amber-200">
+                        <span>
+                          Answer window: {formatTimer(answerSecondsLeft)} · Auto-refund if unanswered
+                        </span>
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -1953,7 +2411,9 @@ export function TherapistCallRoom({
               )}
 
               {/* Compulsory Therapist Camera Alert Banner */}
-              {isTherapistCameraRequired && (!hasLocalVideo || cameraOff) && (
+              {isTherapistCameraRequired &&
+                !startingCamera &&
+                (!hasLocalVideo || cameraOff) && (
                 <div className="absolute inset-x-4 top-4 z-20 p-3.5 rounded-xl bg-amber-950/90 border border-amber-400/60 text-xs text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
                   <div>
                     <div className="font-semibold text-amber-300">
@@ -2033,7 +2493,9 @@ export function TherapistCallRoom({
                         const stream = localStreamRef.current;
                         const tracks =
                           stream?.getVideoTracks().filter((t) => t.readyState === 'live') ?? [];
-                        if (tracks.length > 0 && !el.srcObject) {
+                        const currentStream = el.srcObject as MediaStream | null;
+                        const currentTrackId = currentStream?.getVideoTracks?.()?.[0]?.id;
+                        if (tracks.length > 0 && currentTrackId !== tracks[0].id) {
                           el.srcObject = new MediaStream(tracks);
                           el.play().catch(() => undefined);
                         }
@@ -2140,13 +2602,16 @@ export function TherapistCallRoom({
                 ) : (
                   <button
                     type="button"
+                    disabled={startingCamera}
                     onClick={() => void ensureCameraEnabled()}
                     aria-label={
-                      !hasLocalVideo || cameraOff
-                        ? 'Turn camera on'
-                        : 'Turn camera off'
+                      startingCamera
+                        ? 'Starting camera'
+                        : !hasLocalVideo || cameraOff
+                          ? 'Turn camera on'
+                          : 'Turn camera off'
                     }
-                    className={`min-h-[42px] px-4 rounded-full border inline-flex items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[42px] px-4 rounded-full border inline-flex items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-70 ${
                       !hasLocalVideo || cameraOff
                         ? 'bg-amber-50 border-amber-400 text-amber-800 dark:bg-amber-500/15 dark:border-amber-400/50 dark:text-amber-200'
                         : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100 dark:bg-[#161E31] dark:border-slate-700 dark:text-slate-200 dark:hover:text-white'
@@ -2158,9 +2623,11 @@ export function TherapistCallRoom({
                       <Video className="w-4 h-4" />
                     )}
                     <span>
-                      {!hasLocalVideo || cameraOff
-                        ? 'Turn Camera On'
-                        : 'Camera On'}
+                      {startingCamera && (!hasLocalVideo || cameraOff)
+                        ? 'Starting Camera...'
+                        : !hasLocalVideo || cameraOff
+                          ? 'Turn Camera On'
+                          : 'Camera On'}
                     </span>
                   </button>
                 )
@@ -2255,30 +2722,295 @@ export function TherapistCallRoom({
           </div>
         </div>
 
-        {/* Shared Reflection Memory Context Panel */}
+        {/* Shared Reflection Memory & Therapist Guidance Context Panel */}
         <aside className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#0F1524] border border-slate-200 dark:border-slate-800/90 p-5 flex flex-col gap-4 max-h-[700px] overflow-y-auto shadow-xs dark:shadow-none">
-          <div className="pb-3.5 border-b border-slate-200 dark:border-slate-800/80 flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-[#5EEAD4]">
-                <BookOpen className="w-4 h-4" />
-                <span>Shared Reflection Memory</span>
+          <div className="pb-3.5 border-b border-slate-200 dark:border-slate-800/80 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-[#5EEAD4]">
+                  {asideTab === 'guidance' && effectiveRole === 'therapist' ? (
+                    <Sparkles className="w-4 h-4 text-violet-700 dark:text-[#A78BFA]" />
+                  ) : asideTab === 'clinical_notes' && effectiveRole === 'therapist' ? (
+                    <FileText className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+                  ) : (
+                    <BookOpen className="w-4 h-4" />
+                  )}
+                  <span>
+                    {asideTab === 'guidance' && effectiveRole === 'therapist'
+                      ? 'Session Guidance & AI Plan'
+                      : asideTab === 'clinical_notes' && effectiveRole === 'therapist'
+                        ? 'Private Clinical Case Notes'
+                        : 'Shared Reflection Memory'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                  {asideTab === 'guidance' && effectiveRole === 'therapist'
+                    ? 'Capture solutions & boundaries so their between-session AI stays aligned.'
+                    : asideTab === 'clinical_notes' && effectiveRole === 'therapist'
+                      ? 'Strictly confidential practitioner notes — never visible to the client or AI.'
+                      : `Shared live with ${connection.therapistName} for session continuity.`}
+                </p>
               </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                Shared live with {connection.therapistName} for session continuity.
-              </p>
+
+              {effectiveRole === 'client' && (
+                <button
+                  type="button"
+                  onClick={() => setShowShareReflectionForm((v) => !v)}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-violet-500/40 bg-violet-50 hover:bg-violet-100 dark:bg-[#A78BFA]/15 dark:hover:bg-[#A78BFA]/25 text-violet-800 dark:text-[#DDD6FE] text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showShareReflectionForm ? 'Cancel' : 'Share Reflection'}</span>
+                </button>
+              )}
             </div>
 
-            {effectiveRole === 'client' && (
-              <button
-                type="button"
-                onClick={() => setShowShareReflectionForm((v) => !v)}
-                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-violet-500/40 bg-violet-50 hover:bg-violet-100 dark:bg-[#A78BFA]/15 dark:hover:bg-[#A78BFA]/25 text-violet-800 dark:text-[#DDD6FE] text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showShareReflectionForm ? 'Cancel' : 'Share Reflection'}</span>
-              </button>
+            {effectiveRole === 'therapist' && (
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#131A2C] border border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setAsideTab('reflections')}
+                  className={`min-h-[32px] px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    asideTab === 'reflections'
+                      ? 'bg-white dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Reflections
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAsideTab('clinical_notes')}
+                  className={`min-h-[32px] px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    asideTab === 'clinical_notes'
+                      ? 'bg-teal-700 text-white dark:bg-[#5EEAD4] dark:text-[#050507] font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Case Notes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAsideTab('guidance')}
+                  className={`min-h-[32px] px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    asideTab === 'guidance'
+                      ? 'bg-violet-700 text-white dark:bg-[#A78BFA] dark:text-[#050507] font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  AI Plan
+                </button>
+              </div>
             )}
           </div>
+
+          {effectiveRole === 'therapist' && asideTab === 'clinical_notes' ? (
+            <form onSubmit={handleSaveSessionClinicalNote} className="space-y-3">
+              <div className="rounded-lg bg-teal-50/70 dark:bg-[#5EEAD4]/[0.07] border border-teal-200 dark:border-[#5EEAD4]/25 px-3 py-2 flex items-start gap-2 text-[11px] text-teal-900 dark:text-teal-100">
+                <Lock className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4] shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  Private clinical record under professional confidentiality (shared only under an immediate safety risk exception).
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Presenting History &amp; Context
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={noteHistory}
+                  onChange={(e) => setNoteHistory(e.target.value)}
+                  placeholder="Background history so the client never has to repeat their story..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Triggers &amp; Patterns
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={1500}
+                  value={noteTriggers}
+                  onChange={(e) => setNoteTriggers(e.target.value)}
+                  placeholder="Key stressors, emotional triggers, and recurring dynamics..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Progress &amp; Session Continuity
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={noteProgress}
+                  onChange={(e) => setNoteProgress(e.target.value)}
+                  placeholder="Progress observed today..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Pick Up Next Session With
+                </label>
+                <input
+                  type="text"
+                  maxLength={1000}
+                  value={noteNextFocus}
+                  onChange={(e) => setNoteNextFocus(e.target.value)}
+                  placeholder="Next week’s opening thread..."
+                  className="w-full min-h-[36px] px-3 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={noteSafetyFlag}
+                    onChange={(e) => setNoteSafetyFlag(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-rose-600"
+                  />
+                  <span className="inline-flex items-center gap-1">
+                    <ShieldAlert className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                    <span>Immediate safety risk exception</span>
+                  </span>
+                </label>
+                {noteSafetyFlag && (
+                  <input
+                    type="text"
+                    maxLength={800}
+                    value={noteSafetyNote}
+                    onChange={(e) => setNoteSafetyNote(e.target.value)}
+                    placeholder="Safety risk details / action taken..."
+                    className="w-full min-h-[34px] px-3 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-rose-300 dark:border-rose-500/40 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                )}
+              </div>
+
+              {noteError && (
+                <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-300">
+                  {noteError}
+                </p>
+              )}
+              {noteNotice && (
+                <p className="text-[11px] font-medium text-teal-700 dark:text-[#5EEAD4]">
+                  {noteNotice}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingNote}
+                className="w-full min-h-[38px] rounded-xl bg-teal-700 hover:bg-teal-600 dark:bg-[#5EEAD4] dark:hover:bg-[#82F0DF] disabled:opacity-50 text-white dark:text-[#050507] text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{savingNote ? 'Saving...' : 'Save Confidential Case Notes'}</span>
+              </button>
+            </form>
+          ) : effectiveRole === 'therapist' && asideTab === 'guidance' ? (
+            <form onSubmit={handleSaveSessionCarePlan} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Mindset &amp; Grounding Focus
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={planGuidance}
+                  onChange={(e) => setPlanGuidance(e.target.value)}
+                  placeholder="How is the client arriving today, and what steadying perspective helped calm them?"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Practical Solutions &amp; Agreed Steps
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={planSolutions}
+                  onChange={(e) => setPlanSolutions(e.target.value)}
+                  placeholder="Solutions, mindset shifts, or homework agreed during this session..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Coping Exercises to Reinforce
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={planCoping}
+                  onChange={(e) => setPlanCoping(e.target.value)}
+                  placeholder="e.g., 4-7-8 breathing, evening worry journal"
+                  className="w-full min-h-[36px] px-3 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Between-Session AI Tone
+                </label>
+                <select
+                  value={planTone}
+                  onChange={(e) =>
+                    setPlanTone(e.target.value as CommunicationToneOption)
+                  }
+                  className="w-full min-h-[36px] px-3 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  {COMMUNICATION_TONE_OPTIONS.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Topics / Approaches to Avoid
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={planAvoid}
+                  onChange={(e) => setPlanAvoid(e.target.value)}
+                  placeholder="Optional boundaries for AI between sessions..."
+                  className="w-full min-h-[36px] px-3 rounded-lg bg-slate-50 dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              {planError && (
+                <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-300">
+                  {planError}
+                </p>
+              )}
+              {planNotice && (
+                <p className="text-[11px] font-medium text-teal-700 dark:text-[#5EEAD4]">
+                  {planNotice}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingPlan}
+                className="w-full min-h-[38px] rounded-xl bg-teal-700 hover:bg-teal-600 dark:bg-[#5EEAD4] dark:hover:bg-[#82F0DF] disabled:opacity-50 text-white dark:text-[#050507] text-xs font-semibold cursor-pointer"
+              >
+                {savingPlan ? 'Saving...' : 'Save to Client AI Care Plan'}
+              </button>
+            </form>
+          ) : (
+            <>
 
           {/* Live Mid-Call Reflection Composer (Client) */}
           {effectiveRole === 'client' && showShareReflectionForm && (
@@ -2328,6 +3060,11 @@ export function TherapistCallRoom({
           )}
 
           <div className="text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
+            {snapshot?.sessionIntent === 'chemistry_call' && (
+              <div className="rounded-lg bg-violet-50/70 dark:bg-[#A78BFA]/10 border border-violet-200 dark:border-[#A78BFA]/30 px-3 py-2 text-[11px] font-medium text-violet-900 dark:text-[#DDD6FE]">
+                15-Min Chemistry Call · Vibe check &amp; high-level goals before full commitment
+              </div>
+            )}
             <div>
               <span className="text-slate-500 dark:text-slate-400">
                 Client Alias:{' '}
@@ -2336,6 +3073,26 @@ export function TherapistCallRoom({
                 {snapshot?.clientAlias || connection.clientAlias}
               </span>
             </div>
+            {snapshot?.highLevelGoals && (
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">
+                  High-Level Goals:{' '}
+                </span>
+                <span className="text-slate-800 dark:text-slate-200">
+                  {snapshot.highLevelGoals}
+                </span>
+              </div>
+            )}
+            {snapshot?.preferredContactNote && (
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Phone / WhatsApp Note:{' '}
+                </span>
+                <span className="text-slate-700 dark:text-slate-300">
+                  {snapshot.preferredContactNote}
+                </span>
+              </div>
+            )}
             {snapshot?.mindsetLabel && (
               <div>
                 <span className="text-slate-500 dark:text-slate-400">
@@ -2424,6 +3181,8 @@ export function TherapistCallRoom({
               ))
             )}
           </div>
+            </>
+          )}
         </aside>
       </div>
     </div>

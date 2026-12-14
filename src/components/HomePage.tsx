@@ -33,58 +33,58 @@ interface HomePageProps {
 const HOW_IT_WORKS_STEPS = [
   {
     num: '01.',
-    title: 'Enter behind an alias',
+    title: 'Pick one therapist & keep them',
     description:
-      'Review honest boundaries, choose a private pseudonym instead of your real name, set your region, and tune the voice you feel safe returning to.',
+      'Complete a quick match screening, browse verified profiles, choose one practitioner who fits your goals, and keep them for recurring weekly sessions (e.g. every Tuesday at 5 PM).',
   },
   {
     num: '02.',
-    title: 'Speak or write unhurriedly',
+    title: 'Start with a 15-min Chemistry Call',
     description:
-      'Open a live voice call or type in calm silence. StillMind waits patiently through long pauses and speaks naturally in your home language.',
+      'Before committing to a full session, book a free or low-cost 15-minute intro call (via voice, video, phone, or WhatsApp) to feel out their vibe and share high-level goals.',
   },
   {
     num: '03.',
-    title: 'Shift between modes anytime',
+    title: 'Pick up right where you left off',
     description:
-      'Start by texting in a crowded room and step into a voice call later—both remain woven together inside one private, signed-in thread.',
+      'Your therapist keeps private, ethically protected clinical case notes on your history, triggers, and progress—never shared with anyone else unless there is an immediate safety risk.',
   },
   {
     num: '04.',
-    title: 'Meet human care with context',
+    title: 'Switch only if you choose to',
     description:
-      'Whenever you want licensed clinical guidance, meet verified therapists on video or voice who arrive already grounded in your saved reflection summary.',
+      'We never randomly rotate practitioners. You stay paired with your kept therapist week after week—and between sessions, your AI companion reinforces their exact guidance.',
   },
 ];
 
 const FEATURE_CARDS = [
   {
-    kicker: 'Continuous Presence',
-    title: 'One living thread across silent text and live voice',
+    kicker: 'One Kept Therapist',
+    title: 'Choose one practitioner and book recurring sessions exclusively with them',
     description:
-      'Write discreetly when others are nearby, then move straight into a real-time voice call when speaking feels lighter. Both share one uninterrupted memory inside your private account.',
+      'Stop re-explaining your past to strangers. Whether you want structured CBT, somatic grounding, or relational clarity, you lock in one therapist, set a weekly time, and switch only if you decide to.',
     spanClass: 'lg:col-span-7',
   },
   {
-    kicker: 'Familiar Comfort',
-    title: 'A voice and name shaped around your peace of mind',
+    kicker: 'Chemistry Call First',
+    title: 'A 15-minute vibe check before you share deep personal details',
     description:
-      'Choose a female or male voice that settles your nerves, name your companion something familiar, and stay completely pseudonymous from the first moment.',
+      'Meet first for a free or low-cost 15-minute Chemistry Call over phone, WhatsApp, voice, or video to align on high-level goals before opening up in full 50-minute sessions.',
     spanClass: 'lg:col-span-5',
   },
   {
-    kicker: 'Native Fluency',
-    title: 'Every regional language, heard without translation fatigue',
+    kicker: 'Strict Confidentiality',
+    title: 'Private clinical case notes bound by ethics and privacy law',
     description:
-      'Speak as you naturally think—across Hindi, Tamil, Bengali, Marathi, Spanish, Arabic, or English—held with steady patience through every pause.',
+      'Your therapist maintains strictly confidential notes tracking your triggers, history, and progress—locked to their clinical desk alone unless an immediate safety risk requires protection.',
     spanClass: 'lg:col-span-5',
     hasGlobe: true,
   },
   {
-    kicker: 'Private Sanctuary',
-    title: 'Encrypted reflections held strictly behind your login',
+    kicker: 'Aligned Between Sessions',
+    title: 'Therapist-guided AI care, native languages & 10-min call guarantee',
     description:
-      'Your conversations and distilled reflection cards stay inside your account alone—never public, searchable in seconds, and yours to export or share.',
+      'Between appointments, StillMind’s AI follows the tone and exercises set by your therapist, across Hindi, Tamil, Bengali, English, and more—with transparent UPI QR escrow.',
     spanClass: 'lg:col-span-7',
   },
 ];
@@ -92,8 +92,8 @@ const FEATURE_CARDS = [
 const QUICK_SECTIONS = [
   { href: '#top', label: 'Overview' },
   { href: '#mind-state', label: 'Mind State' },
-  { href: '#features', label: 'Sanctuary' },
-  { href: '#how-it-works', label: 'Process' },
+  { href: '#how-it-works', label: 'Care Loop' },
+  { href: '#features', label: 'Why It Works' },
   { href: '#therapists', label: 'Therapists' },
   { href: '#boundaries', label: 'Boundaries' },
 ];
@@ -210,6 +210,12 @@ export function HomePage({
             className="hidden lg:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
           >
             <a
+              href="#how-it-works"
+              className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Care Loop
+            </a>
+            <a
               href="#mind-state"
               className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
@@ -219,13 +225,7 @@ export function HomePage({
               href="#features"
               className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              Sanctuary
-            </a>
-            <a
-              href="#how-it-works"
-              className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Process
+              Why It Works
             </a>
             <a
               href="#therapists"
@@ -307,41 +307,33 @@ export function HomePage({
               className="max-w-3xl mx-auto space-y-6 will-change-transform"
             >
               <h1
-                className="font-display font-medium text-slate-950 dark:text-white tracking-tight leading-[1.05] text-balance"
-                style={{ fontSize: 'clamp(2.45rem, 5.4vw, 4.65rem)' }}
+                className="font-display font-medium text-slate-950 dark:text-white tracking-tight leading-[1.06] text-balance"
+                style={{ fontSize: 'clamp(2.35rem, 5vw, 4.35rem)' }}
               >
-                Where crowded thoughts settle into quiet clarity.
+                Human therapy for real relief—with AI aligned by your therapist.
               </h1>
 
               <p className="text-base sm:text-lg leading-relaxed text-slate-700 dark:text-slate-300 max-w-2xl mx-auto">
-                Speak freely, write in silence, or meet a therapist who already
-                knows your week.
+                Take a 60-second screening to match with verified therapists by
+                focus, affordability, availability, and rating—then continue
+                calmly between appointments with an AI companion shaped around
+                your session plan.
               </p>
 
               <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
                   onClick={() =>
-                    triggerUntangle('Settling into your space', () =>
-                      onOpenEmailAuth('signin')
+                    triggerUntangle(
+                      'Starting your therapist match screening',
+                      onConnectTherapists
                     )
                   }
                   className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] active:scale-[0.99] text-white dark:text-[#050507] font-semibold text-sm transition-all cursor-pointer whitespace-nowrap shadow-sm"
                 >
-                  <KeyRound className="w-4 h-4" />
-                  <span>Login with Password</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={handleGoogleSignIn}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-slate-300/90 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] backdrop-blur-xl hover:bg-white dark:hover:bg-white/[0.08] text-slate-900 dark:text-slate-100 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <LogIn className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
-                  <span>
-                    {signingIn ? 'Connecting Google...' : 'Sign in with Google'}
-                  </span>
+                  <Stethoscope className="w-4 h-4" />
+                  <span>Start Match Screening</span>
+                  <ArrowRight className="w-4 h-4" />
                 </button>
 
                 <button
@@ -352,10 +344,36 @@ export function HomePage({
                       onContinueAsGuest
                     )
                   }
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-slate-300/80 dark:border-white/[0.1] bg-white/75 dark:bg-white/[0.03] backdrop-blur-xl hover:bg-white dark:hover:bg-white/[0.08] text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-slate-300/90 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] backdrop-blur-xl hover:bg-white dark:hover:bg-white/[0.08] text-slate-900 dark:text-slate-100 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <span>Try Live Voice Call</span>
-                  <ArrowRight className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+                  <span>Try AI Reflection First</span>
+                </button>
+              </div>
+
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-4 text-xs text-slate-600 dark:text-slate-400">
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerUntangle('Settling into your space', () =>
+                      onOpenEmailAuth('signin')
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 hover:text-violet-700 dark:hover:text-[#A78BFA] underline underline-offset-4 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Sign in with Email</span>
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={handleGoogleSignIn}
+                  className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-[#5EEAD4] underline underline-offset-4 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>
+                    {signingIn ? 'Connecting Google...' : 'Continue with Google'}
+                  </span>
                 </button>
               </div>
 
@@ -456,17 +474,17 @@ export function HomePage({
           </div>
         </section>
 
-        {/* Four Quiet Steps — Editorial Numbered Rail */}
+        {/* The 4-Stage Human + AI Care Loop */}
         <section
           id="how-it-works"
           className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-16 sm:py-24 border-t border-slate-200/80 dark:border-white/[0.08]"
         >
           <div className="max-w-2xl mb-12">
             <p className="text-xs font-semibold text-teal-700 dark:text-[#5EEAD4] mb-2">
-              Four Quiet Steps
+              Connected Care Loop
             </p>
             <h2 className="font-display text-3xl sm:text-4xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance leading-[1.15]">
-              No pressure to perform. Simply begin where you are.
+              One continuous path from matching to grounded relief
             </h2>
           </div>
 
@@ -501,13 +519,13 @@ export function HomePage({
                 Verified Human Guidance
               </p>
               <h2 className="font-display text-3xl sm:text-4xl font-medium text-slate-900 dark:text-slate-100 tracking-tight text-balance leading-[1.15]">
-                Sit with a licensed therapist without repeating your story
+                Choose one therapist, keep them, and pick up where you left off
               </h2>
               <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300 mt-3">
-                Connect directly over private video or voice with credentialed
-                practitioners online right now. With your consent under
-                StillMind Terms, your saved reflection summary accompanies you
-                into the session.
+                Start with a brief 15-minute Chemistry Call before committing to a
+                full session. Your therapist keeps strictly confidential clinical
+                case notes so you never repeat your story—and switching is always
+                optional, never automatic.
               </p>
             </div>
 
@@ -515,14 +533,14 @@ export function HomePage({
               type="button"
               onClick={() =>
                 triggerUntangle(
-                  'Connecting to therapist directory',
+                  'Opening pre-match therapist screening',
                   onConnectTherapists
                 )
               }
               className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#050507] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start md:self-auto"
             >
               <Video className="w-4 h-4" />
-              <span>Find Available Therapists</span>
+              <span>Take Match Screening</span>
             </button>
           </div>
 

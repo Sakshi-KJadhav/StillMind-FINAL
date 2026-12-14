@@ -1,31 +1,112 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  CalendarClock,
+  CheckCircle2,
   FlaskConical,
+  Lock,
   Phone,
+  Receipt,
   RefreshCw,
   ShieldCheck,
   Star,
   Stethoscope,
+  Undo2,
   UserCheck,
   Video,
 } from 'lucide-react';
 import type { AppAuthUser } from '../context/AuthContext';
 import type { PreScreeningProfile } from '../shared/preScreening';
 import {
+  describeRecommendedTherapistFit,
   PRACTICE_TYPE_LABELS,
+  RECURRING_DAYS_OF_WEEK,
+  RECURRING_TIME_SLOTS,
   THERAPIST_LANGUAGE_OPTIONS,
   THERAPIST_SPECIALIZATIONS,
+  THERAPY_APPROACH_OPTIONS,
+  type ClientTherapistRelationship,
+  type MatchSortBy,
+  type RecurringCadence,
+  type RecurringChannel,
   type SharedReflectionSnapshot,
   type TherapistCallMode,
   type TherapistConnectionInfo,
+  type TherapistMatchScreening as TherapistMatchScreeningType,
+  type TherapistPaymentSummary,
   type TherapistProfilePublic,
 } from '../shared/therapists';
 import { TherapistCallRoom } from './TherapistCallRoom';
+import { TherapistCheckoutModal } from './TherapistCheckoutModal';
+import { TherapistMatchScreening } from './TherapistMatchScreening';
 import { TherapistReviewModal } from './TherapistReviewModal';
 
 const TEST_MODE_STORAGE_KEY = 'stillmind_test_therapist_mode_v1';
 const ACTIVE_CLIENT_CALL_STORAGE_KEY = 'stillmind_active_client_call_v1';
+const ROOM_PAYMENT_GRANTS_KEY = 'stillmind_payment_room_grants_v1';
+const MATCH_SCREENING_KEY_PREFIX = 'stillmind_match_screening_v1:';
+
+function loadMatchScreening(uid?: string | null): TherapistMatchScreeningType | null {
+  try {
+    const raw = window.localStorage.getItem(
+      `${MATCH_SCREENING_KEY_PREFIX}${uid || 'guest'}`
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TherapistMatchScreeningType;
+    return parsed && parsed.primaryConcern ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveMatchScreening(
+  uid: string | null | undefined,
+  screening: TherapistMatchScreeningType | null
+): void {
+  try {
+    const key = `${MATCH_SCREENING_KEY_PREFIX}${uid || 'guest'}`;
+    if (!screening) {
+      window.localStorage.removeItem(key);
+      return;
+    }
+    window.localStorage.setItem(key, JSON.stringify(screening));
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+interface RoomPaymentGrant {
+  roomCode: string;
+  clientRoomToken: string;
+}
+
+function loadRoomPaymentGrants(): RoomPaymentGrant[] {
+  try {
+    const raw = window.localStorage.getItem(ROOM_PAYMENT_GRANTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (g): g is RoomPaymentGrant =>
+            Boolean(g?.roomCode && g?.clientRoomToken)
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRoomPaymentGrant(roomCode: string, clientRoomToken: string): void {
+  try {
+    const existing = loadRoomPaymentGrants().filter(
+      (g) => g.roomCode !== roomCode
+    );
+    const next = [{ roomCode, clientRoomToken }, ...existing].slice(0, 20);
+    window.localStorage.setItem(ROOM_PAYMENT_GRANTS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage restriction
+  }
+}
 
 interface StoredClientCall {
   connection: TherapistConnectionInfo;
@@ -119,7 +200,18 @@ export function TherapistsHub({
   const [recommended, setRecommended] = useState<TherapistProfilePublic[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
-  const [availableOnly, setAvailableOnly] = useState(true);
+  const [matchScreening, setMatchScreening] =
+    useState<TherapistMatchScreeningType | null>(() =>
+      loadMatchScreening(user?.uid)
+    );
+  const [screeningSkipped, setScreeningSkipped] = useState(false);
+  const [editingScreening, setEditingScreening] = useState(false);
+  const [sortBy, setSortBy] = useState<MatchSortBy>('best_match');
+  const [maxBudgetFilter, setMaxBudgetFilter] = useState<number | null>(() => {
+    const loaded = loadMatchScreening(user?.uid);
+    return loaded ? describeRecommendedTherapistFit(loaded).maxBudgetInr : null;
+  });
+  const [availableOnly, setAvailableOnly] = useState(false);
   const [callModeFilter, setCallModeFilter] = useState<'all' | TherapistCallMode>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('');
   const [specFilter, setSpecFilter] = useState<string>('');
@@ -134,9 +226,40 @@ export function TherapistsHub({
   const [showShareTerms, setShowShareTerms] = useState(false);
   const [savedReflectionsCount, setSavedReflectionsCount] = useState<number>(0);
   const [quickReflectionNote, setQuickReflectionNote] = useState('');
-  const [connectingTherapistId, setConnectingTherapistId] = useState<number | null>(null);
   const [launchingDemo, setLaunchingDemo] = useState<TherapistCallMode | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
+  const connectErrorRef = useRef<HTMLDivElement | null>(null);
+  const [checkoutTarget, setCheckoutTarget] = useState<{
+    therapist: TherapistProfilePublic;
+    callMode: TherapistCallMode;
+    preferredSessionIntent?: 'chemistry_call' | 'full_session';
+  } | null>(null);
+  const [showReceiptsPanel, setShowReceiptsPanel] = useState(false);
+  const [paymentHistory, setPaymentHistory] = useState<TherapistPaymentSummary[]>([]);
+  const [loadingReceipts, setLoadingReceipts] = useState(false);
+  const [refundingCode, setRefundingCode] = useState<string | null>(null);
+  const [expiredCallNotice, setExpiredCallNotice] = useState<string | null>(null);
+
+  const [primaryRel, setPrimaryRel] =
+    useState<ClientTherapistRelationship | null>(null);
+  const [loadingPrimaryRel, setLoadingPrimaryRel] = useState(false);
+  const [confidentialityPolicy, setConfidentialityPolicy] = useState<string>(
+    'Your therapist keeps private clinical case notes strictly under professional ethics and privacy law. Notes are never shared with anyone else unless there is an immediate safety risk.'
+  );
+  const [schedDay, setSchedDay] = useState<string>('Tuesday');
+  const [schedTime, setSchedTime] = useState<string>('5:00 PM');
+  const [schedCadence, setSchedCadence] = useState<RecurringCadence>('weekly');
+  const [schedChannel, setSchedChannel] = useState<RecurringChannel>('video');
+  const [schedGoals, setSchedGoals] = useState<string>('');
+  const [schedContactNote, setSchedContactNote] = useState<string>('');
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
+  const [showSwitchConfirm, setShowSwitchConfirm] = useState(false);
+  const [switchReason, setSwitchReason] = useState('');
+  const [switchingTherapist, setSwitchingTherapist] = useState(false);
+  const [lockingTherapistId, setLockingTherapistId] = useState<number | null>(
+    null
+  );
 
   const [activeCall, setActiveCall] = useState<StoredClientCall | null>(() =>
     loadStoredClientCall()
@@ -169,7 +292,13 @@ export function TherapistsHub({
         }
         if (res.ok) {
           const data = await res.json();
-          if (data.connection?.status === 'ended') {
+          if (data.connection?.status === 'missed') {
+            setActiveCall(null);
+            setExpiredCallNotice(
+              'The therapist did not answer within 10 minutes. Your call request expired and any held escrow payment was automatically refunded.'
+            );
+            void fetchPaymentHistory();
+          } else if (data.connection?.status === 'ended') {
             setActiveCall(null);
           }
         }
@@ -227,15 +356,27 @@ export function TherapistsHub({
     }
   }, [preScreening?.reflectionShareConsent]);
 
+  useEffect(() => {
+    const loaded = loadMatchScreening(user?.uid);
+    setMatchScreening(loaded);
+    if (loaded) {
+      setMaxBudgetFilter(describeRecommendedTherapistFit(loaded).maxBudgetInr);
+    }
+  }, [user?.uid]);
+
   const fetchRecommended = useCallback(async () => {
     setLoadingList(true);
     setListError(null);
     try {
       const res = await fetch('/api/therapists/recommended', {
         method: 'POST',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           preScreening,
+          matchScreening,
+          sortBy,
+          maxBudgetInr: maxBudgetFilter,
           availableOnly,
           callMode: callModeFilter === 'all' ? null : callModeFilter,
           language: languageFilter || null,
@@ -254,7 +395,7 @@ export function TherapistsHub({
         ? data.therapists
         : [];
 
-      // If Test Mode is toggled on and no sandbox therapist exists yet, provision the [Test Mode] sandbox profile automatically
+      // If Test Mode is toggled on and no sandbox therapist record exists in DB yet, create it (without overriding offline status)
       if (
         serverAllowsTest &&
         testModeEnabled &&
@@ -263,7 +404,7 @@ export function TherapistsHub({
         const sbRes = await fetch('/api/therapists/sandbox/session', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify({ createOnly: true }),
         });
         if (sbRes.ok) {
           const retry = await fetch('/api/therapists/recommended', {
@@ -271,6 +412,9 @@ export function TherapistsHub({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               preScreening,
+              matchScreening,
+              sortBy,
+              maxBudgetInr: maxBudgetFilter,
               availableOnly,
               callMode: callModeFilter === 'all' ? null : callModeFilter,
               language: languageFilter || null,
@@ -295,6 +439,9 @@ export function TherapistsHub({
     }
   }, [
     preScreening,
+    matchScreening,
+    sortBy,
+    maxBudgetFilter,
     availableOnly,
     callModeFilter,
     languageFilter,
@@ -302,10 +449,95 @@ export function TherapistsHub({
     testModeEnabled,
   ]);
 
+  const fetchPaymentHistory = useCallback(async () => {
+    setLoadingReceipts(true);
+    try {
+      const grants = loadRoomPaymentGrants();
+      if (!user && grants.length === 0) {
+        setPaymentHistory([]);
+        return;
+      }
+      const idToken = await getIdToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      const res = await fetch('/api/therapist-payments/mine', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ roomGrants: grants }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.payments)) {
+        setPaymentHistory(data.payments);
+      }
+    } catch {
+      // Non-fatal receipts refresh failure
+    } finally {
+      setLoadingReceipts(false);
+    }
+  }, [user, getIdToken]);
+
+  const fetchPrimaryRelationship = useCallback(async () => {
+    if (!user) {
+      setPrimaryRel(null);
+      return;
+    }
+    setLoadingPrimaryRel(true);
+    try {
+      const idToken = await getIdToken();
+      const headers: Record<string, string> = {};
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      const res = await fetch('/api/client/primary-therapist', {
+        credentials: 'include',
+        headers,
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.confidentialityPolicy) {
+        setConfidentialityPolicy(data.confidentialityPolicy);
+      }
+      const rel = (data.relationship ?? null) as ClientTherapistRelationship | null;
+      setPrimaryRel(rel);
+      if (rel) {
+        setSchedDay(rel.recurringDay || 'Tuesday');
+        setSchedTime(rel.recurringTime || '5:00 PM');
+        setSchedCadence(rel.recurringCadence || 'weekly');
+        setSchedChannel(rel.preferredChannel || 'video');
+        setSchedGoals(rel.highLevelGoals || '');
+        setSchedContactNote(rel.whatsappOrPhoneNote || '');
+      }
+    } catch {
+      // Non-fatal continuity fetch failure
+    } finally {
+      setLoadingPrimaryRel(false);
+    }
+  }, [user, getIdToken]);
+
   useEffect(() => {
     if (!activeCall) {
       void fetchRecommended();
+      void fetchPaymentHistory();
+      void fetchPrimaryRelationship();
     }
+  }, [activeCall, fetchRecommended, fetchPaymentHistory, fetchPrimaryRelationship]);
+
+  useEffect(() => {
+    if (activeCall) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchRecommended();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
   }, [activeCall, fetchRecommended]);
 
   const handleToggleTestMode = (next: boolean) => {
@@ -429,61 +661,195 @@ export function TherapistsHub({
     }
   };
 
-  const handleConnectTherapist = async (
+  const handleConnectTherapist = (
     therapist: TherapistProfilePublic,
-    callMode: TherapistCallMode
+    callMode: TherapistCallMode,
+    preferredSessionIntent?: 'chemistry_call' | 'full_session'
   ) => {
     setConnectError(null);
-    if (!reflectionConsent) {
+    setExpiredCallNotice(null);
+    if (primaryRel && primaryRel.therapist.id !== therapist.id) {
       setConnectError(
-        'Please accept the automatic reflection memory sharing terms above before connecting.'
+        `You already keep ${primaryRel.therapist.fullName} as your dedicated therapist. Switching is optional and never automatic—confirm a switch in "Your Kept Primary Therapist" above if you want to change.`
+      );
+      window.requestAnimationFrame(() => {
+        connectErrorRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      });
+      return;
+    }
+    setCheckoutTarget({ therapist, callMode, preferredSessionIntent });
+  };
+
+  const handleLockPrimaryTherapist = async (therapist: TherapistProfilePublic) => {
+    if (!user) {
+      setConnectError(
+        'Please sign in with your StillMind account to keep a dedicated primary therapist and weekly schedule across visits.'
       );
       return;
     }
-
-    setConnectingTherapistId(therapist.id);
+    setLockingTherapistId(therapist.id);
+    setConnectError(null);
+    setScheduleNotice(null);
     try {
-      await onAcceptReflectionConsent(true);
       const idToken = await getIdToken();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
       };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-
-      const isSandboxTherapist = therapist.credentialStatus === 'test_sandbox';
-      const trimmedNote = quickReflectionNote.trim();
-
-      const res = await fetch('/api/therapist-connections', {
-        method: 'POST',
+      const res = await fetch('/api/client/primary-therapist', {
+        method: 'PUT',
         credentials: 'include',
         headers,
         body: JSON.stringify({
           therapistId: therapist.id,
-          callMode,
-          clientAlias: preScreening?.preferredName || user?.displayName || 'Guest',
-          clientReflectionConsent: true,
-          preScreening,
-          quickReflectionNote: trimmedNote || null,
-          fallbackTestReflections: isSandboxTherapist ? SAMPLE_DEMO_REFLECTIONS : undefined,
+          recurringDay: 'Tuesday',
+          recurringTime: '5:00 PM',
+          recurringCadence: 'weekly',
+          preferredChannel: therapist.supportsVideo ? 'video' : 'voice',
         }),
       });
-
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Unable to connect to therapist.');
+        throw new Error(data.error || 'Could not select this therapist.');
       }
-
-      setActiveCall({
-        connection: data.connection,
-        clientRoomToken: data.clientRoomToken ?? null,
-      });
+      setPrimaryRel(data.relationship);
+      setSchedDay(data.relationship.recurringDay || 'Tuesday');
+      setSchedTime(data.relationship.recurringTime || '5:00 PM');
+      setSchedCadence(data.relationship.recurringCadence || 'weekly');
+      setSchedChannel(data.relationship.preferredChannel || 'video');
+      setShowSwitchConfirm(false);
     } catch (err: unknown) {
       setConnectError(
-        err instanceof Error ? err.message : 'Unable to start therapist call.'
+        err instanceof Error ? err.message : 'Could not set primary therapist.'
       );
     } finally {
-      setConnectingTherapistId(null);
+      setLockingTherapistId(null);
+    }
+  };
+
+  const handleSaveRecurringSchedule = async (markChemistryDone?: boolean) => {
+    if (!primaryRel || !user) return;
+    setSavingSchedule(true);
+    setScheduleNotice(null);
+    setConnectError(null);
+    try {
+      const idToken = await getIdToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      const res = await fetch('/api/client/primary-therapist', {
+        method: 'PUT',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          therapistId: primaryRel.therapist.id,
+          recurringDay: schedDay,
+          recurringTime: schedTime,
+          recurringCadence: schedCadence,
+          preferredChannel: schedChannel,
+          highLevelGoals: schedGoals,
+          whatsappOrPhoneNote: schedContactNote,
+          ...(markChemistryDone ? { chemistryCallCompleted: true } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to save schedule.');
+      }
+      setPrimaryRel(data.relationship);
+      setScheduleNotice(
+        markChemistryDone
+          ? 'Chemistry Call marked complete—you can now book recurring full sessions anytime.'
+          : `Saved recurring slot: ${schedCadence === 'biweekly' ? 'Every 2nd' : 'Every'} ${schedDay} at ${schedTime}.`
+      );
+    } catch (err: unknown) {
+      setConnectError(
+        err instanceof Error ? err.message : 'Unable to save schedule.'
+      );
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleConfirmSwitchTherapist = async () => {
+    if (!user || switchingTherapist) return;
+    setSwitchingTherapist(true);
+    setConnectError(null);
+    try {
+      const idToken = await getIdToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      const res = await fetch('/api/client/primary-therapist/switch', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ reason: switchReason.trim() || null }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not switch therapist.');
+      }
+      setPrimaryRel(null);
+      setShowSwitchConfirm(false);
+      setSwitchReason('');
+      setScheduleNotice(null);
+    } catch (err: unknown) {
+      setConnectError(
+        err instanceof Error ? err.message : 'Unable to switch therapists right now.'
+      );
+    } finally {
+      setSwitchingTherapist(false);
+    }
+  };
+
+  const handleRequestRefund = async (payment: TherapistPaymentSummary) => {
+    if (refundingCode) return;
+    setRefundingCode(payment.receiptCode);
+    setConnectError(null);
+    try {
+      const grant = loadRoomPaymentGrants().find(
+        (g) => g.roomCode === payment.roomCode
+      );
+      const idToken = await getIdToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      if (grant?.clientRoomToken) {
+        headers['X-Room-Client-Token'] = grant.clientRoomToken;
+      }
+      const res = await fetch(
+        `/api/therapist-payments/${encodeURIComponent(payment.receiptCode)}/refund`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            clientRoomToken: grant?.clientRoomToken ?? null,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not process refund.');
+      }
+      await fetchPaymentHistory();
+    } catch (err: unknown) {
+      setConnectError(
+        err instanceof Error ? err.message : 'Unable to process refund.'
+      );
+    } finally {
+      setRefundingCode(null);
     }
   };
 
@@ -495,10 +861,14 @@ export function TherapistsHub({
         getIdToken={getIdToken}
         clientRoomToken={activeCall.clientRoomToken}
         demoMode={Boolean(activeCall.demoMode)}
-        onCallEnded={() => {
+        onCallEnded={(reason) => {
           const ended = activeCall;
           setActiveCall(null);
-          if (!ended.demoMode && ended.connection.therapistId > 0) {
+          if (reason === 'expired') {
+            setExpiredCallNotice(
+              `${ended.connection.therapistName} did not answer within the 10-minute window. Your call request was cancelled and any held escrow payment was automatically refunded.`
+            );
+          } else if (!ended.demoMode && ended.connection.therapistId > 0) {
             setReviewTarget({
               therapistId: ended.connection.therapistId,
               therapistName: ended.connection.therapistName,
@@ -509,13 +879,45 @@ export function TherapistsHub({
             });
           }
           void fetchRecommended();
+          void fetchPaymentHistory();
+          void fetchPrimaryRelationship();
         }}
       />
     );
   }
 
+  const showScreeningGate =
+    !primaryRel && (editingScreening || (!matchScreening && !screeningSkipped));
+  const recommendedFit = matchScreening
+    ? describeRecommendedTherapistFit(matchScreening)
+    : null;
+
   return (
     <div className="w-full max-w-6xl mx-auto py-3 space-y-6">
+      {showScreeningGate ? (
+        <TherapistMatchScreening
+          initialScreening={matchScreening}
+          defaultConcern={preScreening?.primaryReason}
+          onComplete={(screening) => {
+            saveMatchScreening(user?.uid, screening);
+            setMatchScreening(screening);
+            setEditingScreening(false);
+            setScreeningSkipped(false);
+            const fit = describeRecommendedTherapistFit(screening);
+            setMaxBudgetFilter(fit.maxBudgetInr);
+            setAvailableOnly(screening.urgency === 'right_now');
+            if (screening.preferredLanguage) {
+              setLanguageFilter(screening.preferredLanguage);
+            }
+            setSortBy('best_match');
+          }}
+          onSkip={() => {
+            setScreeningSkipped(true);
+            setEditingScreening(false);
+          }}
+        />
+      ) : (
+        <>
       {/* Clean Typographic Header with Interactive Call Demo Launchers */}
       <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0B0C12] p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 shadow-xs dark:shadow-none">
         <div className="space-y-2.5 max-w-2xl">
@@ -556,8 +958,443 @@ export function TherapistsHub({
               {launchingDemo === 'voice' ? 'Opening...' : 'Preview Voice Demo'}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowReceiptsPanel((v) => !v);
+              void fetchPaymentHistory();
+            }}
+            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              showReceiptsPanel
+                ? 'border-teal-600 bg-teal-50 text-teal-800 dark:border-[#5EEAD4] dark:bg-[#5EEAD4]/15 dark:text-[#5EEAD4]'
+                : 'border-slate-300 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.08] text-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
+            <span>
+              Receipts &amp; Escrow ({paymentHistory.length})
+            </span>
+          </button>
         </div>
       </div>
+
+      {/* Dedicated Primary Therapist Hub (Chosen & Kept Across Sessions) */}
+      {user && !loadingPrimaryRel && primaryRel && (
+        <section
+          aria-label="Your dedicated primary therapist"
+          className="rounded-2xl border border-teal-500/40 dark:border-[#5EEAD4]/35 bg-white dark:bg-[#0F1524] p-5 sm:p-6 space-y-5 shadow-xs dark:shadow-none"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-700 dark:text-[#5EEAD4]">
+                <UserCheck className="w-4 h-4 shrink-0" />
+                <span>Your Kept Primary Therapist · Recurring Continuity</span>
+              </div>
+              <h2 className="font-display text-xl sm:text-2xl font-medium text-slate-900 dark:text-slate-100">
+                {primaryRel.therapist.fullName}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {PRACTICE_TYPE_LABELS[primaryRel.therapist.practiceType]} ·{' '}
+                {primaryRel.therapist.qualification} ·{' '}
+                <span
+                  className={
+                    primaryRel.therapist.isAvailableNow
+                      ? 'text-teal-700 dark:text-[#5EEAD4] font-semibold'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }
+                >
+                  {primaryRel.therapist.isAvailableNow ? 'Online now' : 'Offline'}
+                </span>{' '}
+                · {primaryRel.sessionsCompletedTogether} session
+                {primaryRel.sessionsCompletedTogether === 1 ? '' : 's'} together ·{' '}
+                {primaryRel.chemistryCallCompleted
+                  ? '15-min Chemistry Call completed'
+                  : 'Step 1: 15-min Chemistry Call next'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!primaryRel.chemistryCallCompleted &&
+                primaryRel.therapist.offersDiscoveryCall && (
+                  <button
+                    type="button"
+                    disabled={checkoutTarget?.therapist.id === primaryRel.therapist.id}
+                    onClick={() =>
+                      handleConnectTherapist(
+                        primaryRel.therapist,
+                        primaryRel.therapist.supportsVoice ? 'voice' : 'video',
+                        'chemistry_call'
+                      )
+                    }
+                    className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 dark:bg-[#5EEAD4] dark:hover:bg-[#82F0DF] disabled:opacity-45 text-white dark:text-[#050507] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>Book 15-Min Chemistry Call (₹0)</span>
+                  </button>
+                )}
+
+              {primaryRel.therapist.supportsVideo && (
+                <button
+                  type="button"
+                  disabled={checkoutTarget?.therapist.id === primaryRel.therapist.id}
+                  onClick={() =>
+                    handleConnectTherapist(
+                      primaryRel.therapist,
+                      'video',
+                      'full_session'
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] disabled:opacity-45 text-white dark:text-[#050507] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>
+                    {primaryRel.therapist.sessionFeeInr > 0
+                      ? `Pay ₹${primaryRel.therapist.sessionFeeInr} · Video`
+                      : 'Start Video Session'}
+                  </span>
+                </button>
+              )}
+
+              {primaryRel.therapist.supportsVoice && (
+                <button
+                  type="button"
+                  disabled={checkoutTarget?.therapist.id === primaryRel.therapist.id}
+                  onClick={() =>
+                    handleConnectTherapist(
+                      primaryRel.therapist,
+                      'voice',
+                      'full_session'
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141B2D] hover:bg-slate-100 disabled:opacity-45 text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <Phone className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
+                  <span>
+                    {primaryRel.therapist.sessionFeeInr > 0
+                      ? `Pay ₹${primaryRel.therapist.sessionFeeInr} · Voice`
+                      : 'Voice Session'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Recurring Weekly Schedule + High-Level Goals */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#131A2C] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <CalendarClock className="w-4 h-4 text-violet-700 dark:text-[#A78BFA]" />
+                  <span>Your Recurring Session Rhythm</span>
+                </div>
+                <span className="text-[11px] font-medium text-teal-700 dark:text-[#5EEAD4]">
+                  {schedCadence === 'biweekly' ? 'Every 2nd' : 'Every'} {schedDay} at{' '}
+                  {schedTime}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <select
+                  aria-label="Recurring cadence"
+                  value={schedCadence}
+                  onChange={(e) =>
+                    setSchedCadence(e.target.value as RecurringCadence)
+                  }
+                  className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="weekly">Every week</option>
+                  <option value="biweekly">Every 2 weeks</option>
+                </select>
+
+                <select
+                  aria-label="Recurring day of week"
+                  value={schedDay}
+                  onChange={(e) => setSchedDay(e.target.value)}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  {RECURRING_DAYS_OF_WEEK.map((day) => (
+                    <option key={day} value={day}>
+                      {day}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Recurring time slot"
+                  value={schedTime}
+                  onChange={(e) => setSchedTime(e.target.value)}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  {RECURRING_TIME_SLOTS.map((slot) => (
+                    <option key={slot} value={slot}>
+                      {slot}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Preferred call format"
+                  value={schedChannel}
+                  onChange={(e) =>
+                    setSchedChannel(e.target.value as RecurringChannel)
+                  }
+                  className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="video">Video Call</option>
+                  <option value="voice">Voice Call</option>
+                  <option value="whatsapp_phone">WhatsApp / Phone</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={schedGoals}
+                  onChange={(e) => setSchedGoals(e.target.value)}
+                  placeholder="High-level therapy goals (no deep story repetition needed)"
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                />
+                <input
+                  type="text"
+                  maxLength={140}
+                  value={schedContactNote}
+                  onChange={(e) => setSchedContactNote(e.target.value)}
+                  placeholder="Optional phone / WhatsApp intro note"
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingSchedule}
+                    onClick={() => void handleSaveRecurringSchedule(false)}
+                    className="min-h-[34px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-[#050507] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    {savingSchedule ? 'Saving...' : 'Save Weekly Slot'}
+                  </button>
+                  {!primaryRel.chemistryCallCompleted && (
+                    <button
+                      type="button"
+                      disabled={savingSchedule}
+                      onClick={() => void handleSaveRecurringSchedule(true)}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-teal-600/40 dark:border-[#5EEAD4]/40 text-teal-800 dark:text-[#5EEAD4] text-xs font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Completed Chemistry Call via Phone / WhatsApp</span>
+                    </button>
+                  )}
+                </div>
+                {scheduleNotice && (
+                  <span className="text-[11px] font-medium text-teal-700 dark:text-[#5EEAD4]">
+                    {scheduleNotice}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Confidentiality & Optional Switch Column */}
+            <div className="lg:col-span-5 space-y-3">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#131A2C] p-4 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <Lock className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
+                  <span>Strict Confidentiality &amp; Private Case Notes</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                  {confidentialityPolicy}
+                </p>
+              </div>
+
+              {!showSwitchConfirm ? (
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Switching is optional and never automatic.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowSwitchConfirm(true)}
+                    className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-violet-700 dark:hover:text-[#A78BFA] underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                  >
+                    Switch Therapist (Optional)
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50/70 dark:bg-amber-500/10 p-3.5 space-y-2.5">
+                  <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200">
+                    Only switch if {primaryRel.therapist.fullName} doesn’t feel
+                    like the right fit. Otherwise keeping your therapist lets you
+                    pick up right where you left off every week.
+                  </p>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={switchReason}
+                    onChange={(e) => setSwitchReason(e.target.value)}
+                    placeholder="Optional note (e.g., looking for a different timezone or style)"
+                    className="w-full min-h-[34px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0F19] border border-amber-300/70 dark:border-amber-500/35 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={switchingTherapist}
+                      onClick={() => void handleConfirmSwitchTherapist()}
+                      className="min-h-[32px] px-3 rounded-lg bg-amber-700 hover:bg-amber-800 dark:bg-amber-400 text-white dark:text-[#050507] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {switchingTherapist
+                        ? 'Switching...'
+                        : 'Confirm Switch & Browse Directory'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSwitchConfirm(false)}
+                      className="min-h-[32px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Keep Current Therapist
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Interactive Payment Receipts & Escrow Experiment Drawer */}
+      {showReceiptsPanel && (
+        <div className="rounded-2xl bg-white dark:bg-[#0F1524] border border-slate-200 dark:border-slate-800/90 p-5 space-y-4 shadow-xs dark:shadow-none">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800/80">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <Lock className="w-4 h-4 text-teal-700 dark:text-[#5EEAD4]" />
+                <span>Session Receipts, Escrow &amp; Refunds</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Track how client payments stay held in escrow on join, release to the practitioner when the call finishes, and settle or refund.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void fetchPaymentHistory()}
+              disabled={loadingReceipts}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141B2D] text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingReceipts ? 'animate-spin' : ''}`}
+              />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          {paymentHistory.length === 0 ? (
+            <p className="text-xs text-slate-600 dark:text-slate-400 py-4 text-center">
+              No session checkouts yet. Click <strong>Video Call</strong> or <strong>Voice Call</strong> on any practitioner below to walk through the checkout &amp; escrow flow.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {paymentHistory.map((p) => {
+                const canRefund =
+                  p.grossAmountInr > 0 &&
+                  p.status !== 'refunded' &&
+                  p.payoutStatus !== 'settled_to_therapist';
+                return (
+                  <div
+                    key={p.receiptCode}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#131A2C] p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {p.receiptCode}
+                        </span>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {p.therapistName || `Therapist #${p.therapistId}`}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                            p.status === 'captured'
+                              ? 'bg-teal-50 border-teal-300 text-teal-800 dark:bg-[#5EEAD4]/15 dark:border-[#5EEAD4]/40 dark:text-[#5EEAD4]'
+                              : p.status === 'authorized'
+                                ? 'bg-amber-50 border-amber-300 text-amber-800 dark:bg-amber-500/15 dark:border-amber-400/40 dark:text-amber-300'
+                                : p.status === 'refunded'
+                                  ? 'bg-rose-50 border-rose-300 text-rose-800 dark:bg-rose-500/15 dark:border-rose-400/40 dark:text-rose-300'
+                                  : 'bg-slate-100 border-slate-300 text-slate-700 dark:bg-white/[0.06] dark:border-white/[0.1] dark:text-slate-300'
+                          }`}
+                        >
+                          {p.status === 'authorized'
+                            ? 'Held in Escrow'
+                            : p.status === 'captured'
+                              ? p.payoutStatus === 'settled_to_therapist'
+                                ? 'Captured & Settled'
+                                : 'Captured · Pending Payout'
+                              : p.status === 'refunded'
+                                ? 'Refunded'
+                                : 'Free Discovery'}
+                        </span>
+                        {p.isTestSandbox && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-[10px] font-semibold text-amber-900 dark:text-amber-200">
+                            SANDBOX
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                          Paid: ₹{p.grossAmountInr}
+                        </span>
+                        {p.grossAmountInr > 0 && (
+                          <span className="font-mono tabular-nums">
+                            Platform 15%: ₹{p.platformFeeInr} · Practitioner 85%: ₹{p.therapistNetInr}
+                          </span>
+                        )}
+                        <span>
+                          Method:{' '}
+                          {p.paymentMethod === 'upi_sandbox'
+                            ? 'UPI QR'
+                            : p.paymentMethod === 'card_sandbox'
+                              ? 'Card'
+                              : p.paymentMethod === 'wallet_sandbox'
+                                ? 'NetBanking'
+                                : 'Free'}
+                        </span>
+                        {p.paymentReference && (
+                          <span className="font-mono text-slate-700 dark:text-slate-300">
+                            Ref: {p.paymentReference}
+                          </span>
+                        )}
+                        {p.platformUpiSnapshot && p.grossAmountInr > 0 && (
+                          <span className="font-mono text-slate-500 dark:text-slate-400">
+                            Platform: {p.platformUpiSnapshot}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {canRefund && (
+                      <button
+                        type="button"
+                        disabled={refundingCode === p.receiptCode}
+                        onClick={() => void handleRequestRefund(p)}
+                        className="min-h-[34px] px-3 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" />
+                        <span>
+                          {refundingCode === p.receiptCode
+                            ? 'Refunding...'
+                            : 'Test Refund'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Temporary Test / Experiment Mode Sandbox Controls */}
       {allowTestTherapistMode && (
@@ -675,7 +1512,9 @@ export function TherapistsHub({
               • What is shared: Your pseudonymous alias, mindset check-in
               label/focus, and up to 5 recent AI reflection summaries and
               takeaways from your StillMind Account Memory
-              {!user ? ' (log in to include saved server reflections).' : '.'}
+              {!user
+                ? ' (sign in to include saved server reflections and unlock automatic between-session AI personalization set by your therapist).'
+                : '.'}
             </p>
             <p>
               • Confidentiality: Therapists are bound by verified ethical and
@@ -686,18 +1525,58 @@ export function TherapistsHub({
         )}
       </div>
 
-      {/* Swipeable Call-Mode & Specialization Option Strips */}
+      {/* Pre-Match Recommendation Banner */}
+      {recommendedFit && matchScreening ? (
+        <div className="rounded-2xl border border-violet-200 dark:border-[#A78BFA]/35 bg-violet-50/70 dark:bg-[#12182A] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <div className="text-xs font-semibold text-violet-800 dark:text-[#A78BFA]">
+              Matched Profile · {recommendedFit.fitTitle}
+            </div>
+            <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              {recommendedFit.fitSummary}
+            </p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              {recommendedFit.approachLabel} · {recommendedFit.budgetLabel} ·{' '}
+              {recommendedFit.urgencyLabel} · {recommendedFit.timeLabel}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEditingScreening(true)}
+            className="min-h-[38px] px-4 py-2 rounded-xl border border-violet-300 dark:border-[#A78BFA]/40 bg-white dark:bg-[#0B0C12] hover:bg-violet-50 dark:hover:bg-white/[0.06] text-xs font-semibold text-violet-800 dark:text-[#A78BFA] cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            Edit Match Screening
+          </button>
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1524] p-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-700 dark:text-slate-300">
+            Want tailored recommendations by approach, budget, and timing? Take the 60-second screening.
+          </p>
+          <button
+            type="button"
+            onClick={() => setEditingScreening(true)}
+            className="min-h-[36px] px-3.5 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] text-white dark:text-[#050507] text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            Start Match Screening
+          </button>
+        </div>
+      )}
+
+      {/* Ranked Matching Controls: Sort, Budget Ceiling, Availability, Language & Topic */}
       <div className="rounded-2xl bg-white dark:bg-[#0F1524] border border-slate-200 dark:border-slate-800/90 p-4 sm:p-5 space-y-4 shadow-xs dark:shadow-none">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
             <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <BookOpen className="w-3.5 h-3.5 text-violet-700 dark:text-[#A78BFA]" />
-              <span>Personalized Recommendation Ranking</span>
+              <span>Ranked by Availability, Affordability, Rating &amp; Fit</span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              {preScreening
-                ? `Matching for ${preScreening.primaryReason} · ${preScreening.mindsetLabel} · ${preScreening.region}`
-                : 'Swipe options below to filter certified therapists by call type, topic, or language.'}
+              {matchScreening
+                ? `Prioritizing ${matchScreening.primaryConcern} · ${recommendedFit?.approachLabel}`
+                : preScreening
+                  ? `Matching for ${preScreening.primaryReason} · ${preScreening.mindsetLabel} · ${preScreening.region}`
+                  : 'Filter verified therapists by availability, budget, rating, call mode, or language.'}
             </p>
           </div>
 
@@ -711,6 +1590,35 @@ export function TherapistsHub({
               />
               <span>Available Now Only</span>
             </label>
+
+            <select
+              aria-label="Sort therapists"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as MatchSortBy)}
+              className="min-h-[38px] px-3 rounded-xl bg-slate-50 dark:bg-[#141B2D] border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+            >
+              <option value="best_match">Sort: Best Match</option>
+              <option value="available_now">Sort: Available Now</option>
+              <option value="most_affordable">Sort: Most Affordable</option>
+              <option value="highest_rated">Sort: Highest Rated</option>
+            </select>
+
+            <select
+              aria-label="Maximum budget"
+              value={maxBudgetFilter === null ? '' : String(maxBudgetFilter)}
+              onChange={(e) =>
+                setMaxBudgetFilter(
+                  e.target.value === '' ? null : Number(e.target.value)
+                )
+              }
+              className="min-h-[38px] px-3 rounded-xl bg-slate-50 dark:bg-[#141B2D] border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+            >
+              <option value="">Budget: Any Fee</option>
+              <option value="0">Budget: ₹0 Free Only</option>
+              <option value="500">Budget: Up to ₹500</option>
+              <option value="1000">Budget: Up to ₹1,000</option>
+              <option value="1500">Budget: Up to ₹1,500</option>
+            </select>
 
             <select
               aria-label="Filter by language"
@@ -805,12 +1713,41 @@ export function TherapistsHub({
         </div>
       </div>
 
+      {expiredCallNotice && (
+        <div
+          role="status"
+          className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-400/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3"
+        >
+          <span>{expiredCallNotice}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setShowReceiptsPanel(true);
+              void fetchPaymentHistory();
+            }}
+            className="underline underline-offset-4 font-semibold shrink-0 cursor-pointer"
+          >
+            View Refund Receipt
+          </button>
+        </div>
+      )}
+
       {(listError || connectError) && (
         <div
+          ref={connectErrorRef}
           role="alert"
-          className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/35 px-4 py-3 text-xs text-rose-700 dark:text-rose-200"
+          className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/35 px-4 py-3 text-xs text-rose-700 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
         >
-          {connectError || listError}
+          <span>{connectError || listError}</span>
+          {primaryRel && connectError && (
+            <button
+              type="button"
+              onClick={() => setShowSwitchConfirm(true)}
+              className="font-semibold underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Switch Therapist Instead
+            </button>
+          )}
         </div>
       )}
 
@@ -871,7 +1808,7 @@ export function TherapistsHub({
       ) : (
         <div className="flex md:grid md:grid-cols-2 gap-5 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar pb-2">
           {recommended.map((t) => {
-            const isBusy = connectingTherapistId === t.id;
+            const isBusy = checkoutTarget?.therapist.id === t.id;
             return (
               <article
                 key={t.id}
@@ -971,6 +1908,20 @@ export function TherapistsHub({
                       <span aria-hidden="true"> · </span>
                       <span>{t.region}</span>
                     </div>
+                    {Array.isArray(t.therapyApproaches) && t.therapyApproaches.length > 0 && (
+                      <div>
+                        <span className="text-slate-500">Approach: </span>
+                        <span className="text-slate-800 dark:text-slate-300">
+                          {t.therapyApproaches
+                            .map(
+                              (id) =>
+                                THERAPY_APPROACH_OPTIONS.find((a) => a.id === id)
+                                  ?.shortLabel || id
+                            )
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    )}
                     <div>
                       <span className="text-slate-500">Focus: </span>
                       <span className="text-slate-800 dark:text-slate-300">
@@ -979,7 +1930,7 @@ export function TherapistsHub({
                     </div>
                     {t.matchReasons && t.matchReasons.length > 0 && (
                       <div className="text-violet-700 dark:text-[#A78BFA] font-medium">
-                        Recommended: {t.matchReasons.join(' · ')}
+                        Match: {t.matchReasons.join(' · ')}
                       </div>
                     )}
                   </div>
@@ -989,7 +1940,7 @@ export function TherapistsHub({
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <span className="text-[11px] text-slate-600 dark:text-slate-400">
                       {t.offersDiscoveryCall
-                        ? '15-min discovery or full session'
+                        ? '15-min Chemistry Call first · Full session'
                         : 'Full private session'}
                     </span>
                     <button
@@ -1007,27 +1958,78 @@ export function TherapistsHub({
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {t.supportsVoice && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {user && !primaryRel && (
                       <button
                         type="button"
-                        disabled={!t.isAvailableNow || isBusy}
-                        onClick={() => void handleConnectTherapist(t, 'voice')}
+                        disabled={lockingTherapistId === t.id}
+                        onClick={() => void handleLockPrimaryTherapist(t)}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-teal-600/45 dark:border-[#5EEAD4]/40 bg-teal-50/70 dark:bg-[#5EEAD4]/10 hover:bg-teal-100/70 text-teal-800 dark:text-[#5EEAD4] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>
+                          {lockingTherapistId === t.id
+                            ? 'Saving...'
+                            : 'Keep as My Therapist'}
+                        </span>
+                      </button>
+                    )}
+
+                    {t.offersDiscoveryCall && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          handleConnectTherapist(
+                            t,
+                            t.supportsVoice ? 'voice' : 'video',
+                            'chemistry_call'
+                          )
+                        }
                         className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141B2D] hover:bg-slate-100 dark:hover:bg-[#192238] disabled:opacity-45 disabled:cursor-not-allowed text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <Phone className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
-                        <span>{isBusy ? 'Connecting...' : 'Voice Call'}</span>
+                        <span>15-Min Chemistry Call</span>
                       </button>
                     )}
+
+                    {t.supportsVoice && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          handleConnectTherapist(t, 'voice', 'full_session')
+                        }
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141B2D] hover:bg-slate-100 dark:hover:bg-[#192238] disabled:opacity-45 disabled:cursor-not-allowed text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-teal-700 dark:text-[#5EEAD4]" />
+                        <span>
+                          {isBusy
+                            ? 'Connecting...'
+                            : t.sessionFeeInr > 0
+                              ? `Pay ₹${t.sessionFeeInr} · Voice`
+                              : 'Voice Call'}
+                        </span>
+                      </button>
+                    )}
+
                     {t.supportsVideo && (
                       <button
                         type="button"
-                        disabled={!t.isAvailableNow || isBusy}
-                        onClick={() => void handleConnectTherapist(t, 'video')}
+                        disabled={isBusy}
+                        onClick={() =>
+                          handleConnectTherapist(t, 'video', 'full_session')
+                        }
                         className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] disabled:opacity-45 disabled:cursor-not-allowed text-white dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <Video className="w-3.5 h-3.5" />
-                        <span>{isBusy ? 'Connecting...' : 'Video Call'}</span>
+                        <span>
+                          {isBusy
+                            ? 'Connecting...'
+                            : t.sessionFeeInr > 0
+                              ? `Pay ₹${t.sessionFeeInr} · Video`
+                              : 'Video Call'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -1036,6 +2038,47 @@ export function TherapistsHub({
             );
           })}
         </div>
+      )}
+
+      {checkoutTarget && (
+        <TherapistCheckoutModal
+          therapist={checkoutTarget.therapist}
+          callMode={checkoutTarget.callMode}
+          clientAlias={preScreening?.preferredName || user?.displayName || 'Guest'}
+          preScreening={preScreening}
+          quickReflectionNote={quickReflectionNote}
+          reflectionConsent={reflectionConsent}
+          onAcceptConsent={handleToggleConsent}
+          fallbackTestReflections={SAMPLE_DEMO_REFLECTIONS}
+          preferredSessionIntent={checkoutTarget.preferredSessionIntent}
+          initialHighLevelGoals={primaryRel?.highLevelGoals || schedGoals}
+          initialPreferredContactNote={
+            primaryRel?.whatsappOrPhoneNote || schedContactNote
+          }
+          getIdToken={getIdToken}
+          onClose={() => {
+            setCheckoutTarget(null);
+            void fetchRecommended();
+          }}
+          onTherapistSynced={(fresh) => {
+            setRecommended((prev) =>
+              prev.map((item) =>
+                item.id === fresh.id ? { ...item, ...fresh } : item
+              )
+            );
+          }}
+          onCheckoutSuccess={({ connection, clientRoomToken }) => {
+            if (clientRoomToken) {
+              saveRoomPaymentGrant(connection.roomCode, clientRoomToken);
+            }
+            setCheckoutTarget(null);
+            void fetchPrimaryRelationship();
+            setActiveCall({
+              connection,
+              clientRoomToken,
+            });
+          }}
+        />
       )}
 
       {reviewTarget && (
@@ -1060,6 +2103,8 @@ export function TherapistsHub({
             );
           }}
         />
+      )}
+        </>
       )}
     </div>
   );

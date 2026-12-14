@@ -6,6 +6,8 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Landmark,
+  Lock,
   LogIn,
   LogOut,
   MailCheck,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { AppAuthUser, OtpRequestResult } from '../context/AuthContext';
 import { ReflectionsMemorySection } from './ReflectionsMemorySection';
+import { UpiQrCard } from './UpiQrCard';
 import {
   COMPANION_NICKNAME_SUGGESTIONS,
   GENDER_OPTIONS,
@@ -30,8 +33,14 @@ import {
   type SupportPreference,
   type UserGender,
 } from '../shared/preScreening';
+import {
+  isValidUpiId,
+  normalizeUpiId,
+  STILLMIND_PLATFORM_FEE_PERCENT,
+  type PlatformPaymentSettings,
+} from '../shared/therapists';
 
-export type AccountSectionTab = 'profile' | 'memory';
+export type AccountSectionTab = 'profile' | 'memory' | 'platform';
 
 interface AccountSectionProps {
   user: AppAuthUser | null;
@@ -128,6 +137,19 @@ export function AccountSection({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
 
+  const [platformSettings, setPlatformSettings] =
+    useState<PlatformPaymentSettings | null>(null);
+  const [platformCanEdit, setPlatformCanEdit] = useState(false);
+  const [platformLoading, setPlatformLoading] = useState(false);
+  const [platformSaving, setPlatformSaving] = useState(false);
+  const [platformError, setPlatformError] = useState<string | null>(null);
+  const [platformSaved, setPlatformSaved] = useState(false);
+  const [platformUpiId, setPlatformUpiId] = useState('');
+  const [platformAccountHolder, setPlatformAccountHolder] = useState('');
+  const [platformBusinessName, setPlatformBusinessName] = useState('');
+  const [platformBankHint, setPlatformBankHint] = useState('');
+  const [platformNotes, setPlatformNotes] = useState('');
+
   useEffect(() => {
     setPreferredName(
       profile?.preferredName && profile.preferredName !== 'Friend'
@@ -156,6 +178,57 @@ export function AccountSection({
     setReasonDetails(profile?.reasonDetails || '');
     setSupportPreference(profile?.supportPreference || 'listen');
   }, [profile]);
+
+  useEffect(() => {
+    if (activeSection !== 'platform') return;
+    let active = true;
+    setPlatformLoading(true);
+    setPlatformError(null);
+    const loadPlatform = async () => {
+      try {
+        const token = user ? await getIdToken() : null;
+        const headers: Record<string, string> = {
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        const res = await fetch('/api/platform-payment-settings', {
+          credentials: 'include',
+          headers,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not load StillMind platform payment account.');
+        }
+        if (!active) return;
+        const settings = data.settings as PlatformPaymentSettings;
+        setPlatformSettings(settings);
+        setPlatformCanEdit(Boolean(data.canEdit));
+        setPlatformUpiId(settings.upiId || '');
+        setPlatformAccountHolder(settings.accountHolderName || '');
+        setPlatformBusinessName(settings.businessName || '');
+        setPlatformBankHint(settings.bankAccountHint || '');
+        setPlatformNotes(settings.notes || '');
+      } catch (err: unknown) {
+        if (active) {
+          setPlatformError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load StillMind platform payment settings.'
+          );
+        }
+      } finally {
+        if (active) {
+          setPlatformLoading(false);
+        }
+      }
+    };
+    void loadPlatform();
+    return () => {
+      active = false;
+    };
+  }, [activeSection, user, getIdToken]);
 
   const handleSuggestPseudonym = () => {
     const others = PSEUDONYM_SUGGESTIONS.filter(
@@ -263,6 +336,20 @@ export function AccountSection({
             <BookOpen className="w-3.5 h-3.5" />
             <span>Reflections &amp; Memory</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'platform'}
+            onClick={() => onChangeSection('platform')}
+            className={`min-h-[38px] snap-start inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeSection === 'platform'
+                ? 'bg-violet-700 text-white dark:bg-[#A78BFA] dark:text-[#0B0F19] font-semibold shadow-sm'
+                : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'
+            }`}
+          >
+            <Landmark className="w-3.5 h-3.5" />
+            <span>Platform Account ({STILLMIND_PLATFORM_FEE_PERCENT}%)</span>
+          </button>
         </div>
       </div>
 
@@ -275,6 +362,305 @@ export function AccountSection({
           onOpenEmailAuth={onOpenEmailAuth}
           authError={authError}
         />
+      ) : activeSection === 'platform' ? (
+        <div className="space-y-6">
+          <div className="rounded-2xl bg-white dark:bg-[#101626] border border-slate-200 dark:border-slate-800/90 p-5 sm:p-6 space-y-5 shadow-xs dark:shadow-none">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800/80">
+              <div>
+                <div className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+                  <Landmark className="w-4 h-4 text-violet-700 dark:text-[#A78BFA]" />
+                  <span>StillMind Platform Payment Account</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                  Configure StillMind’s receiving UPI ID &amp; payout account details for the{' '}
+                  <strong>{STILLMIND_PLATFORM_FEE_PERCENT}% platform share</strong> (85% goes to therapists).
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-50 dark:bg-[#A78BFA]/15 border border-violet-200 dark:border-[#A78BFA]/30 font-mono text-xs font-semibold text-violet-800 dark:text-[#DDD6FE] self-start sm:self-auto shrink-0">
+                15% StillMind / 85% Therapist
+              </span>
+            </div>
+
+            {platformLoading ? (
+              <p className="text-xs text-slate-600 dark:text-slate-400 py-4 text-center">
+                Loading StillMind platform payment settings...
+              </p>
+            ) : (
+              <>
+                {platformError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+                  >
+                    {platformError}
+                  </p>
+                )}
+
+                <UpiQrCard
+                  compact
+                  upiId={platformUpiId || platformSettings?.upiId || ''}
+                  payeeName={
+                    platformAccountHolder ||
+                    platformSettings?.accountHolderName ||
+                    'StillMind Care Platform'
+                  }
+                  transactionNote="StillMind Platform Share (15%)"
+                  title="StillMind Platform Receiving UPI QR"
+                  subtitle="Used as the platform account reference for StillMind’s 15% session share. Can be updated anytime without breaking existing calls."
+                />
+
+                {!platformCanEdit ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1322] p-4 space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
+                    <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
+                      <Lock className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                      <span>Read-Only View (Platform Admin Required to Edit)</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px]">
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">Business Name:</span>{' '}
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          {platformSettings?.businessName || 'StillMind Care Platform'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">Platform UPI ID:</span>{' '}
+                        <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                          {platformSettings?.upiId || 'stillmind.platform@upi'}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Sign in with the verified StillMind platform administrator account to edit StillMind’s payout UPI ID, bank hint, or settlement notes.
+                    </p>
+                    {!user && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenEmailAuth('signin')}
+                          className="min-h-[38px] px-4 py-1.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] text-xs font-semibold cursor-pointer"
+                        >
+                          Sign In as Admin
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onSignIn}
+                          className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141C2F] text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                        >
+                          Continue with Google
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setPlatformError(null);
+                      setPlatformSaved(false);
+                      const normalized = normalizeUpiId(platformUpiId);
+                      if (!isValidUpiId(normalized)) {
+                        setPlatformError(
+                          'Please enter a valid StillMind UPI ID (e.g., stillmind.platform@upi).'
+                        );
+                        return;
+                      }
+                      if (!platformAccountHolder.trim()) {
+                        setPlatformError('Please enter the account holder / payee name.');
+                        return;
+                      }
+                      setPlatformSaving(true);
+                      try {
+                        const token = user ? await getIdToken() : null;
+                        const headers: Record<string, string> = {
+                          'Content-Type': 'application/json',
+                          'X-Requested-With': 'XMLHttpRequest',
+                        };
+                        if (token) {
+                          headers.Authorization = `Bearer ${token}`;
+                        }
+                        const res = await fetch('/api/platform-payment-settings', {
+                          method: 'PUT',
+                          credentials: 'include',
+                          headers,
+                          body: JSON.stringify({
+                            upiId: normalized,
+                            accountHolderName: platformAccountHolder.trim(),
+                            businessName:
+                              platformBusinessName.trim() || 'StillMind Care Platform',
+                            bankAccountHint: platformBankHint.trim(),
+                            notes: platformNotes.trim(),
+                          }),
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                          throw new Error(
+                            data.error || 'Could not update StillMind payment account.'
+                          );
+                        }
+                        if (data.settings) {
+                          const updated = data.settings as PlatformPaymentSettings;
+                          setPlatformSettings(updated);
+                          setPlatformUpiId(updated.upiId);
+                          setPlatformAccountHolder(updated.accountHolderName);
+                          setPlatformBusinessName(updated.businessName);
+                          setPlatformBankHint(updated.bankAccountHint);
+                          setPlatformNotes(updated.notes);
+                        }
+                        setPlatformSaved(true);
+                        window.setTimeout(() => setPlatformSaved(false), 3500);
+                      } catch (err: unknown) {
+                        setPlatformError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Failed to save platform payment details.'
+                        );
+                      } finally {
+                        setPlatformSaving(false);
+                      }
+                    }}
+                    className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-800/80"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label
+                          htmlFor="platform-upi-id"
+                          className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          StillMind Platform UPI ID *
+                        </label>
+                        <input
+                          id="platform-upi-id"
+                          type="text"
+                          required
+                          maxLength={100}
+                          value={platformUpiId}
+                          onChange={(e) => {
+                            setPlatformUpiId(e.target.value);
+                            setPlatformError(null);
+                            setPlatformSaved(false);
+                          }}
+                          placeholder="e.g., stillmind.team@okicici"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 font-mono text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="platform-account-holder"
+                          className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          Payee / Account Holder Name *
+                        </label>
+                        <input
+                          id="platform-account-holder"
+                          type="text"
+                          required
+                          maxLength={80}
+                          value={platformAccountHolder}
+                          onChange={(e) => {
+                            setPlatformAccountHolder(e.target.value);
+                            setPlatformError(null);
+                            setPlatformSaved(false);
+                          }}
+                          placeholder="StillMind Care Platform"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="platform-business-name"
+                          className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          Business / Ledger Display Name
+                        </label>
+                        <input
+                          id="platform-business-name"
+                          type="text"
+                          maxLength={80}
+                          value={platformBusinessName}
+                          onChange={(e) => {
+                            setPlatformBusinessName(e.target.value);
+                            setPlatformSaved(false);
+                          }}
+                          placeholder="StillMind Wellness Tech"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="platform-bank-hint"
+                          className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          Settlement Bank / Account Hint (optional)
+                        </label>
+                        <input
+                          id="platform-bank-hint"
+                          type="text"
+                          maxLength={120}
+                          value={platformBankHint}
+                          onChange={(e) => {
+                            setPlatformBankHint(e.target.value);
+                            setPlatformSaved(false);
+                          }}
+                          placeholder="e.g., HDFC Current •••• 4821 (IFSC HDFC0000123)"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="platform-notes"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        Settlement &amp; Fee Notes (optional)
+                      </label>
+                      <textarea
+                        id="platform-notes"
+                        rows={2}
+                        maxLength={300}
+                        value={platformNotes}
+                        onChange={(e) => {
+                          setPlatformNotes(e.target.value);
+                          setPlatformSaved(false);
+                        }}
+                        placeholder="Notes for platform fee reconciliation or payout schedule..."
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0B0F19] border border-slate-300 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-600 dark:focus:border-[#A78BFA] resize-none"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {platformSettings?.updatedAt
+                          ? `Last saved: ${new Date(platformSettings.updatedAt).toLocaleString()}`
+                          : 'Using default platform settings'}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {platformSaved && (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-[#5EEAD4]">
+                            <Check className="w-4 h-4" />
+                            <span>Platform Account Saved</span>
+                          </span>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={platformSaving}
+                          className="min-h-[42px] px-5 py-2 rounded-xl bg-violet-700 hover:bg-violet-600 text-white dark:bg-[#A78BFA] dark:hover:bg-[#B79CFF] dark:text-[#0B0F19] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                        >
+                          {platformSaving
+                            ? 'Saving...'
+                            : 'Save Platform Account Details'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       ) : (
         <>
           {/* Section 1: Account Sync, Password & OTP Verification */}

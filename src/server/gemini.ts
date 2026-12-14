@@ -3,6 +3,10 @@ import type { SessionSummaryContext } from '../db/sessions.ts';
 import type { TranscriptEntry } from '../db/schema.ts';
 import type { PreScreeningProfile } from '../shared/preScreening.ts';
 import type { ConversationMessage } from '../shared/conversation.ts';
+import {
+  COMMUNICATION_TONE_OPTIONS,
+  type ClientAiCarePlan,
+} from '../shared/therapists.ts';
 
 export const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -103,11 +107,13 @@ export function buildTherapistSystemInstruction(
     mode?: 'call' | 'chat';
     recentThread?: ConversationMessage[];
     latestUserMessage?: string;
+    carePlans?: ClientAiCarePlan[];
   }
 ): string {
   const mode = options?.mode ?? 'call';
   const recentThread = options?.recentThread ?? [];
   const latestUserMessage = options?.latestUserMessage;
+  const activeCarePlans = (options?.carePlans ?? []).filter((p) => p.isActive);
 
   const memoryBlock =
     recentMemories.length > 0
@@ -214,6 +220,36 @@ PATIENCE DURING PAUSES:
 - People often pause mid-thought when sharing something personal or heavy. Never rush into brief silences or cut the caller off while they are gathering their words.
 - Speak at an unhurried pace with natural breathing room.`;
 
+  const therapistCarePlanBlock =
+    activeCarePlans.length > 0
+      ? `\n\nTHERAPIST-PERSONALIZED BETWEEN-SESSION CARE PLAN (CRITICAL GUIDANCE FROM THE USER'S HUMAN THERAPIST):\n` +
+        activeCarePlans
+          .map((plan, idx) => {
+            const toneObj =
+              COMMUNICATION_TONE_OPTIONS.find((t) => t.id === plan.communicationTone) ??
+              COMMUNICATION_TONE_OPTIONS[0];
+            const lines = [
+              `Plan ${idx + 1} — Set by ${plan.therapistName}${plan.therapistQualification ? ` (${plan.therapistQualification})` : ''}:`,
+              `- Desired Communication Tone: ${toneObj.label} — ${toneObj.aiGuidance}`,
+              plan.sessionGuidanceSummary
+                ? `- Session Mindset & Grounding Context: ${plan.sessionGuidanceSummary}`
+                : '',
+              plan.keyThemesAndSolutions
+                ? `- Key Themes & Practical Solutions Agreed in Session (reinforce naturally without lecturing): ${plan.keyThemesAndSolutions}`
+                : '',
+              plan.copingExercises.length > 0
+                ? `- Coping & Grounding Exercises to Gently Reinforce: ${plan.copingExercises.join('; ')}`
+                : '',
+              plan.topicsToAvoid
+                ? `- STRICTLY AVOID THESE TOPICS / APPROACHES: ${plan.topicsToAvoid}`
+                : '',
+            ].filter(Boolean);
+            return lines.join('\n');
+          })
+          .join('\n\n') +
+        `\nALIGN WITH THERAPIST GUIDANCE: Keep your responses warm, non-robotic, and seamlessly consistent with the agreed solutions, tone, and grounding exercises above so the client feels real continuity between therapy appointments. Never sound like you are reading a clinical chart verbatim, and NEVER violate the "Topics/Approaches to Avoid" rule.`
+      : '';
+
   return `You are ${companionName}, a mature, emotionally grounded, and humanly friendly AI voice and chat companion on StillMind, available anytime someone needs to talk.
 ${channelGuidance}
 
@@ -234,7 +270,7 @@ STRICT BOUNDARIES:
 - You are an emotional support companion, NOT a licensed doctor, psychiatrist, or therapist, and you do NOT replace a human therapist.
 - NEVER diagnose any medical or psychological condition.
 - NEVER recommend, name, or suggest any medication or dosage.
-- If the user mentions self-harm, suicide, or feeling unsafe, immediately respond with deep care and urge them to call a real crisis helpline right now (Vandrevala Foundation +91 9999 666 555 or Kiran 1800-599-0019).${preScreeningBlock}${memoryBlock}${syncedThreadBlock}`;
+- If the user mentions self-harm, suicide, or feeling unsafe, immediately respond with deep care and urge them to call a real crisis helpline right now (Vandrevala Foundation +91 9999 666 555 or Kiran 1800-599-0019).${therapistCarePlanBlock}${preScreeningBlock}${memoryBlock}${syncedThreadBlock}`;
 }
 
 async function generateReflectionWithModel(

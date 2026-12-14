@@ -6,11 +6,16 @@ import {
   LogIn,
   Phone,
   Send,
+  Sparkles,
   SquarePen,
 } from 'lucide-react';
 import type { AppAuthUser } from '../context/AuthContext';
 import type { ConversationMessage } from '../shared/conversation';
 import type { PreScreeningProfile } from '../shared/preScreening';
+import {
+  COMMUNICATION_TONE_OPTIONS,
+  type ClientAiCarePlan,
+} from '../shared/therapists';
 
 interface ChatWorkspaceProps {
   user: AppAuthUser | null;
@@ -18,6 +23,7 @@ interface ChatWorkspaceProps {
   isSending: boolean;
   error: string | null;
   preScreening: PreScreeningProfile | null;
+  activeCarePlans?: ClientAiCarePlan[];
   isCallActive: boolean;
   onSendMessage: (text: string) => Promise<void>;
   onNewChat: () => Promise<void>;
@@ -48,6 +54,7 @@ export function ChatWorkspace({
   isSending,
   error,
   preScreening,
+  activeCarePlans = [],
   isCallActive,
   onSendMessage,
   onNewChat,
@@ -57,6 +64,7 @@ export function ChatWorkspace({
   authError = null,
 }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState('');
+  const [showPlanDetails, setShowPlanDetails] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -216,6 +224,60 @@ export function ChatWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Therapist Between-Session Personalization Notice */}
+      {activeCarePlans.length > 0 && (() => {
+        const primaryPlan = activeCarePlans[0];
+        const toneMeta = COMMUNICATION_TONE_OPTIONS.find(
+          (t) => t.id === primaryPlan.communicationTone
+        );
+        return (
+          <div className="px-5 py-2.5 border-b border-violet-200/70 dark:border-[#A78BFA]/20 bg-violet-50/60 dark:bg-[#13192B] shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-violet-900 dark:text-[#DDD6FE] min-w-0">
+                <Sparkles className="w-3.5 h-3.5 text-violet-700 dark:text-[#A78BFA] shrink-0" />
+                <span className="truncate">
+                  Personalized by{' '}
+                  <strong className="font-semibold">{primaryPlan.therapistName}</strong>
+                  {toneMeta ? ` · ${toneMeta.label}` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPlanDetails((v) => !v)}
+                className="text-[11px] font-medium text-teal-700 dark:text-[#5EEAD4] hover:underline cursor-pointer shrink-0"
+              >
+                {showPlanDetails ? 'Hide care plan' : 'View focus & coping steps'}
+              </button>
+            </div>
+            {showPlanDetails && (
+              <div className="mt-2 pt-2 border-t border-violet-200/70 dark:border-slate-800/80 text-[11px] text-slate-700 dark:text-slate-300 space-y-1">
+                {primaryPlan.keyThemesAndSolutions && (
+                  <p>
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      Agreed Solutions:{' '}
+                    </strong>
+                    {primaryPlan.keyThemesAndSolutions}
+                  </p>
+                )}
+                {primaryPlan.copingExercises.length > 0 && (
+                  <p>
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      Coping Practice:{' '}
+                    </strong>
+                    {primaryPlan.copingExercises.join(' · ')}
+                  </p>
+                )}
+                {primaryPlan.topicsToAvoid && (
+                  <p className="text-slate-600 dark:text-slate-400">
+                    Boundaries: Avoiding {primaryPlan.topicsToAvoid}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Chat Messages Area */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-3">

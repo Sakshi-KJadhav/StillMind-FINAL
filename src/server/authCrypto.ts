@@ -232,6 +232,85 @@ export function verifyRoomClientToken(
   }
 }
 
+export interface QrPaymentTokenPayload {
+  therapistId: number;
+  upiId: string;
+  amountInr: number;
+  tr: string;
+  exp: number;
+}
+
+export function signQrPaymentToken(params: {
+  therapistId: number;
+  upiId: string;
+  amountInr: number;
+  transactionRef: string;
+  ttlSeconds?: number;
+}): { qrToken: string; expiresAtMs: number } {
+  const ttlMs = Math.max(30, params.ttlSeconds ?? 180) * 1000;
+  const expiresAtMs = Date.now() + ttlMs;
+  const payload: QrPaymentTokenPayload = {
+    therapistId: params.therapistId,
+    upiId: params.upiId,
+    amountInr: params.amountInr,
+    tr: params.transactionRef,
+    exp: expiresAtMs,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', RUNTIME_AUTH_SECRET)
+    .update(`smqr1.${encoded}`)
+    .digest('base64url');
+  return {
+    qrToken: `smqr1.${encoded}.${sig}`,
+    expiresAtMs,
+  };
+}
+
+export function verifyQrPaymentToken(
+  token: string | null | undefined
+): { valid: true; payload: QrPaymentTokenPayload } | { valid: false; reason: 'expired' | 'invalid' } {
+  if (!token || !token.startsWith('smqr1.')) {
+    return { valid: false, reason: 'invalid' };
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) return { valid: false, reason: 'invalid' };
+  const [, encoded, sig] = parts;
+  if (!encoded || !sig) return { valid: false, reason: 'invalid' };
+  const expectedSig = crypto
+    .createHmac('sha256', RUNTIME_AUTH_SECRET)
+    .update(`smqr1.${encoded}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length) {
+    return { valid: false, reason: 'invalid' };
+  }
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return { valid: false, reason: 'invalid' };
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<QrPaymentTokenPayload>;
+    if (
+      typeof parsed.therapistId !== 'number' ||
+      typeof parsed.upiId !== 'string' ||
+      typeof parsed.amountInr !== 'number' ||
+      typeof parsed.tr !== 'string' ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return { valid: false, reason: 'invalid' };
+    }
+    if (Date.now() > parsed.exp) {
+      return { valid: false, reason: 'expired' };
+    }
+    return { valid: true, payload: parsed as QrPaymentTokenPayload };
+  } catch {
+    return { valid: false, reason: 'invalid' };
+  }
+}
+
 function isRealEnvValue(val: string | undefined): val is string {
   const trimmed = val?.trim();
   if (!trimmed) return false;
